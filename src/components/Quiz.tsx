@@ -1060,6 +1060,11 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
               {/* Question text and Mascot block */}
               <div className="flex flex-col md:flex-row items-center justify-between gap-6 mb-8 border-b border-stone-100 pb-6 relative">
                 <div className="flex-1 w-full text-center md:text-left">
+                  {currentQuestion.sectionTitle && (
+                    <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-indigo-700 bg-indigo-50 px-3 py-1 rounded-xl border border-indigo-100 mb-2.5 mx-auto md:mx-0">
+                      <span>{currentQuestion.sectionTitle}</span>
+                    </div>
+                  )}
                   {details.isListeningType && (
                     <div className="inline-flex items-center gap-2 text-xs font-black text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-100 mb-3 mx-auto md:mx-0">
                       <Volume2 className="w-3.5 h-3.5" />
@@ -1067,7 +1072,7 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
                     </div>
                   )}
 
-                  <div className="text-2xl sm:text-3xl font-black text-stone-850 leading-snug tracking-tight">
+                  <div className="text-2xl sm:text-3xl font-black text-stone-850 leading-snug tracking-tight whitespace-pre-line">
                     <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
                       {formatMathSymbols(details.displayedQuestion)}
                     </Markdown>

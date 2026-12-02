@@ -72,6 +72,7 @@ export interface Assignment {
 
 export interface Question {
   id: string;
+  sectionTitle?: string;
   question: string;
   options: {
     A: string;
@@ -137,12 +138,25 @@ export interface QuizTemplate {
 export type Subject = 
   | 'Toán Lớp 1' | 'Toán Lớp 2' | 'Toán Lớp 3' | 'Toán Lớp 4' | 'Toán Lớp 5' | 'Toán Lớp 9'
   | 'Tiếng Việt Lớp 1' | 'Tiếng Việt Lớp 2' | 'Tiếng Việt Lớp 3' | 'Tiếng Việt Lớp 4' | 'Tiếng Việt Lớp 5' | 'Ngữ văn Lớp 9'
-  | 'Tiếng Anh Lớp 1' | 'Tiếng Anh Lớp 2' | 'Tiếng Anh Lớp 3' | 'Tiếng Anh Lớp 4' | 'Tiếng Anh Lớp 5' | 'Tiếng Anh Lớp 9';
+  | 'Tiếng Anh Lớp 1' | 'Tiếng Anh Lớp 2' | 'Tiếng Anh Lớp 3' | 'Tiếng Anh Lớp 4' | 'Tiếng Anh Lớp 5' | 'Tiếng Anh Lớp 9'
+  | 'Trạng Nguyên Tiếng Việt Lớp 1' | 'Trạng Nguyên Tiếng Việt Lớp 2' | 'Trạng Nguyên Tiếng Việt Lớp 3' | 'Trạng Nguyên Tiếng Việt Lớp 4' | 'Trạng Nguyên Tiếng Việt Lớp 5';
+
+export const TRANG_NGUYEN_SUBJECTS: Subject[] = [
+  'Trạng Nguyên Tiếng Việt Lớp 1',
+  'Trạng Nguyên Tiếng Việt Lớp 2',
+  'Trạng Nguyên Tiếng Việt Lớp 3',
+  'Trạng Nguyên Tiếng Việt Lớp 4',
+  'Trạng Nguyên Tiếng Việt Lớp 5'
+];
+
+export const isTrangNguyenSubject = (subject?: string | null): boolean =>
+  Boolean(subject && subject.toLowerCase().includes('trạng nguyên'));
 
 export const SUBJECTS: Subject[] = [
   'Toán Lớp 1', 'Toán Lớp 2', 'Toán Lớp 3', 'Toán Lớp 4', 'Toán Lớp 5', 'Toán Lớp 9',
   'Tiếng Việt Lớp 1', 'Tiếng Việt Lớp 2', 'Tiếng Việt Lớp 3', 'Tiếng Việt Lớp 4', 'Tiếng Việt Lớp 5', 'Ngữ văn Lớp 9',
-  'Tiếng Anh Lớp 1', 'Tiếng Anh Lớp 2', 'Tiếng Anh Lớp 3', 'Tiếng Anh Lớp 4', 'Tiếng Anh Lớp 5', 'Tiếng Anh Lớp 9'
+  'Tiếng Anh Lớp 1', 'Tiếng Anh Lớp 2', 'Tiếng Anh Lớp 3', 'Tiếng Anh Lớp 4', 'Tiếng Anh Lớp 5', 'Tiếng Anh Lớp 9',
+  ...TRANG_NGUYEN_SUBJECTS
 ];
 
 export const PREDEFINED_TOPICS: Record<Subject, string[]> = {
@@ -181,5 +195,55 @@ export const PREDEFINED_TOPICS: Record<Subject, string[]> = {
   'Tiếng Anh Lớp 3': [],
   'Tiếng Anh Lớp 4': [],
   'Tiếng Anh Lớp 5': [],
-  'Tiếng Anh Lớp 9': []
+  'Tiếng Anh Lớp 9': [],
+  'Trạng Nguyên Tiếng Việt Lớp 1': [
+    'Chính tả c/k, g/gh, ng/ngh và âm đầu l/n, s/x, ch/tr',
+    'Ghép âm, vần, thanh điệu và cấu tạo tiếng',
+    'Giải câu đố dân gian và đố vui con vật, đồ vật',
+    'Mở rộng vốn từ theo chủ điểm Gia đình, Nhà trường, Thiên nhiên',
+    'Sắp xếp chữ thành từ, sắp xếp từ thành câu hoàn chỉnh',
+    'Đọc hiểu đoạn văn ngắn & Câu hỏi tư duy',
+    'Thi thử Vòng Sơ khảo - Cấp Trường Lớp 1',
+    'Thi thử Vòng Hương - Vòng Hội (Nâng cao) Lớp 1'
+  ],
+  'Trạng Nguyên Tiếng Việt Lớp 2': [
+    'Chính tả âm đầu và vần dễ nhầm (ch/tr, s/x, r/d/gi, hỏi/ngã)',
+    'Từ chỉ sự vật, hoạt động, đặc điểm & Mở rộng vốn từ',
+    'Các kiểu câu Ai là gì? Ai làm gì? Ai thế nào?',
+    'Ca dao, tục ngữ và câu đố dân gian Lớp 2',
+    'Dấu chấm, dấu phẩy, dấu hỏi chấm, dấu chấm than',
+    'Đọc hiểu đoạn văn & Cảm nhận nội dung bài đọc',
+    'Thi thử Vòng Sơ khảo - Cấp Trường Lớp 2',
+    'Thi thử Vòng Hương - Cấp Huyện Lớp 2'
+  ],
+  'Trạng Nguyên Tiếng Việt Lớp 3': [
+    'Biện pháp tu từ So sánh và Nhân hóa',
+    'Từ cùng nghĩa, từ trái nghĩa & Mở rộng vốn từ Lớp 3',
+    'Chính tả, sửa lỗi dùng từ và đặt câu hỏi (Khi nào, Ở đâu, Vì sao)',
+    'Ca dao, tục ngữ, thành ngữ & Câu đố dân gian Lớp 3',
+    'Câu kể, câu hỏi, câu khiến, câu cảm & Dấu câu',
+    'Đọc hiểu văn bản và cảm thụ chi tiết nghệ thuật',
+    'Thi thử Vòng Sơ khảo - Cấp Trường Lớp 3',
+    'Thi thử Vòng Hương - Vòng Hội (Cấp Huyện/Tỉnh) Lớp 3'
+  ],
+  'Trạng Nguyên Tiếng Việt Lớp 4': [
+    'Cấu tạo tiếng, từ đơn, từ ghép và từ láy',
+    'Danh từ, động từ, tính từ & Mở rộng vốn từ theo chủ điểm',
+    'Chủ ngữ, vị ngữ, trạng ngữ & Dấu ngoặc kép, dấu hai chấm',
+    'Thành ngữ, tục ngữ, ca dao & Giải đố chữ Lớp 4',
+    'Biện pháp tu từ (So sánh, Nhân hóa) & Cảm thụ văn học',
+    'Đọc hiểu đoạn văn, thơ và tìm ý chính',
+    'Thi thử Vòng Hương - Cấp Trường/Huyện Lớp 4',
+    'Thi thử Vòng Hội - Vòng Đình (Cấp Tỉnh) Lớp 4'
+  ],
+  'Trạng Nguyên Tiếng Việt Lớp 5': [
+    'Từ đồng nghĩa, từ trái nghĩa, từ đồng âm và từ nhiều nghĩa',
+    'Đại từ, kết từ (quan hệ từ) và liên kết câu trong đoạn văn',
+    'Câu đơn, câu ghép & Quan hệ ý nghĩa giữa các vế câu ghép',
+    'Thành ngữ, tục ngữ, ca dao & Đố chữ trí tuệ Lớp 5',
+    'Biện pháp tu từ (Điệp từ, Điệp ngữ, So sánh, Nhân hóa) & Cảm thụ',
+    'Đọc hiểu văn bản văn học, nghị luận thiếu nhi',
+    'Thi thử Vòng Hương - Vòng Hội (Cấp Huyện/Tỉnh) Lớp 5',
+    'Thi thử Vòng Đình - Trạng Nguyên Tiếng Việt Quốc gia Lớp 5'
+  ]
 };

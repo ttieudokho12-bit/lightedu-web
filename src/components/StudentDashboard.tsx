@@ -7,7 +7,7 @@ import {
   TrendingUp, Award, BookOpenCheck, Bookmark, Flame, Coins, Target, GraduationCap, Crown,
   Volume2, VolumeX, Bot, Star, Smile, Wand2, Heart, PartyPopper
 } from 'lucide-react';
-import { Subject, SUBJECTS, Assignment, UserProfile, QuizResult, PronunciationResult, PREDEFINED_TOPICS, ClassRoom, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
+import { Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, Assignment, UserProfile, QuizResult, PronunciationResult, PREDEFINED_TOPICS, ClassRoom, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
 import { db, auth, parseDate } from '../firebase';
 import { signOut } from 'firebase/auth';
 import { collection, query, where, onSnapshot, doc, updateDoc, getDocs, orderBy, limit, setDoc } from 'firebase/firestore';
@@ -112,6 +112,31 @@ const CuteEnglishSVG = () => (
   </svg>
 );
 
+const CuteTrangNguyenSVG = () => (
+  <svg viewBox="0 0 120 120" className="w-24 h-24 drop-shadow-lg">
+    <g fill="#FBBF24">
+      <path d="M16 18 L19 24 L25 21 L21 16 Z" />
+      <path d="M98 16 L102 22 L108 18 L103 13 Z" />
+    </g>
+    {/* Cánh chuồn hai bên mũ Trạng Nguyên */}
+    <ellipse cx="22" cy="56" rx="14" ry="7" fill="#DC2626" stroke="#991B1B" strokeWidth="2.5" transform="rotate(-12 22 56)" />
+    <ellipse cx="98" cy="56" rx="14" ry="7" fill="#DC2626" stroke="#991B1B" strokeWidth="2.5" transform="rotate(12 98 56)" />
+    <ellipse cx="22" cy="56" rx="8" ry="3.5" fill="#FDE68A" opacity="0.7" transform="rotate(-12 22 56)" />
+    <ellipse cx="98" cy="56" rx="8" ry="3.5" fill="#FDE68A" opacity="0.7" transform="rotate(12 98 56)" />
+    {/* Thân mũ Trạng Nguyên */}
+    <path d="M36 62 L38 36 Q60 22 82 36 L84 62 Z" fill="#B91C1C" stroke="#7F1D1D" strokeWidth="3" />
+    <rect x="33" y="58" width="54" height="10" rx="5" fill="#F59E0B" stroke="#B45309" strokeWidth="2.5" />
+    {/* Huy hiệu hoa sen vàng chính giữa */}
+    <circle cx="60" cy="45" r="8" fill="#FBBF24" stroke="#B45309" strokeWidth="2" />
+    <polygon points="60,39 62,43 66,43 63,46 64,50 60,48 56,50 57,46 54,43 58,43" fill="#FFFBEB" />
+    {/* Cuộn chiếu / Bảng vàng */}
+    <rect x="28" y="76" width="64" height="24" rx="6" fill="#FEF3C7" stroke="#D97706" strokeWidth="3" />
+    <rect x="24" y="74" width="7" height="28" rx="3" fill="#D97706" />
+    <rect x="89" y="74" width="7" height="28" rx="3" fill="#D97706" />
+    <text x="60" y="92" fill="#B91C1C" fontSize="11" fontWeight="900" textAnchor="middle" fontFamily="sans-serif">TRẠNG NGUYÊN</text>
+  </svg>
+);
+
 const StackedBooksSVG = () => (
   <svg viewBox="0 0 60 50" className="w-12 h-10 drop-shadow-sm">
     <path d="M5 25 Q30 18 55 25 L55 35 Q30 28 55 35 Z" fill="#1D4ED8" />
@@ -190,7 +215,14 @@ const RocketSVG = () => (
 );
 
 const getTopicIcon = (subject: string, isCompleted: boolean) => {
-  if (subject.startsWith('Toán')) {
+  if (isTrangNguyenSubject(subject)) {
+    return (
+      <div className={`p-2.5 rounded-2xl ${isCompleted ? 'bg-emerald-100 text-emerald-600 border border-emerald-200' : 'bg-rose-100 text-rose-600 border border-rose-200'} shrink-0 relative transition-transform hover:scale-110 duration-200`}>
+        <Award className="w-5 h-5" />
+        <CuteSparkleMini className="absolute -top-1 -right-1 w-3.5 h-3.5" />
+      </div>
+    );
+  } else if (subject.startsWith('Toán')) {
     return (
       <div className={`p-2.5 rounded-2xl ${isCompleted ? 'bg-emerald-100 text-emerald-600 border border-emerald-200' : 'bg-blue-100 text-blue-600 border border-blue-200'} shrink-0 relative transition-transform hover:scale-110 duration-200`}>
         <Calculator className="w-5 h-5" />
@@ -222,6 +254,7 @@ const studentSidebarIllustration = studentSidebarIllustrationJpg;
 type StudentTab = 
   | 'trang-chu' 
   | 'bai-tap' 
+  | 'trang-nguyen'
   | 'de-kiem-tra' 
   | 'ket-qua' 
   | 'lich-hoc' 
@@ -253,6 +286,21 @@ SUBJECTS.forEach((subject) => {
           name: 'Luyện tập tổng hợp',
           desc: 'Các bài toán thực hành ứng dụng lý thuyết học được...',
           iconKey: '+-x/',
+          topics: topics.slice(Math.ceil(topics.length / 2))
+        }
+      ];
+    } else if (isTrangNguyenSubject(subject)) {
+      EXAM_CATEGORIES[subject] = [
+        {
+          name: 'Chuyên đề kiến thức Trạng Nguyên',
+          desc: 'Ca dao, tục ngữ, thành ngữ, câu đố dân gian, chính tả và luyện từ câu...',
+          iconKey: 'award',
+          topics: topics.slice(0, Math.ceil(topics.length / 2))
+        },
+        {
+          name: 'Luyện đề & Thi thử các vòng',
+          desc: 'Đọc hiểu, cảm thụ văn học và bộ đề thi thử Vòng Sơ khảo, Hương, Hội...',
+          iconKey: 'trophy',
           topics: topics.slice(Math.ceil(topics.length / 2))
         }
       ];
@@ -594,6 +642,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
         if (leaderboardSubjectFilter === 'Toán' && !normalizedSubject.startsWith('toán')) return;
         if (leaderboardSubjectFilter === 'Tiếng Việt' && !normalizedSubject.startsWith('tiếng việt')) return;
         if (leaderboardSubjectFilter === 'Tiếng Anh' && !normalizedSubject.startsWith('tiếng anh')) return;
+        if (leaderboardSubjectFilter === 'Trạng Nguyên Tiếng Việt' && !normalizedSubject.includes('trạng nguyên')) return;
       }
       
       const student = allStudents.find(s => s.uid === r.uid);
@@ -916,14 +965,44 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
 
   // States for self-learning / test (de-kiem-tra)
   const [examStep, setExamStep] = useState<'subject' | 'topic' | 'config'>('subject');
-  const [expandedSubject, setExpandedSubject] = useState<'Toán' | 'Tiếng Việt' | 'Tiếng Anh' | null>(null);
+  const [expandedSubject, setExpandedSubject] = useState<'Toán' | 'Tiếng Việt' | 'Tiếng Anh' | 'Trạng Nguyên Tiếng Việt' | null>(null);
+
+  // States for dedicated Ôn thi Trạng Nguyên Tiếng Việt tab
+  const defaultTrangNguyenSubject = React.useMemo<Subject>(() => {
+    const gradeMatch = (studentGrade || 'Lớp 2').match(/Lớp\s*([1-5])/i);
+    if (gradeMatch && gradeMatch[1]) {
+      return `Trạng Nguyên Tiếng Việt Lớp ${gradeMatch[1]}` as Subject;
+    }
+    return 'Trạng Nguyên Tiếng Việt Lớp 2';
+  }, [studentGrade]);
+
+  const [tnSelectedSubject, setTnSelectedSubject] = useState<Subject>(defaultTrangNguyenSubject);
+  const [tnSelectedTopic, setTnSelectedTopic] = useState<string>(() => (PREDEFINED_TOPICS[defaultTrangNguyenSubject] || [])[0] || '');
+  const [tnCustomTopic, setTnCustomTopic] = useState<string>('');
+  const [tnQuestionCount, setTnQuestionCount] = useState<number>(10);
+  const [tnDifficulty, setTnDifficulty] = useState<string>('All');
+
+  useEffect(() => {
+    setTnSelectedSubject(defaultTrangNguyenSubject);
+    const firstTopic = (PREDEFINED_TOPICS[defaultTrangNguyenSubject] || [])[0] || '';
+    setTnSelectedTopic(firstTopic);
+    setTnCustomTopic('');
+  }, [defaultTrangNguyenSubject]);
+
+  const handleSelectTnGrade = (subj: Subject) => {
+    setTnSelectedSubject(subj);
+    const firstTopic = (PREDEFINED_TOPICS[subj] || [])[0] || (classCustomTopics[subj] || [])[0] || '';
+    setTnSelectedTopic(firstTopic);
+    setTnCustomTopic('');
+  };
 
   // Helper to fetch subjects based on high-level categories
-  const getAvailableSubjectsForCategory = (key: 'Toán' | 'Tiếng Việt' | 'Tiếng Anh') => {
+  const getAvailableSubjectsForCategory = (key: 'Toán' | 'Tiếng Việt' | 'Tiếng Anh' | 'Trạng Nguyên Tiếng Việt') => {
     const matched = visibleSubjects.filter(subj => {
       if (key === 'Toán') return subj.startsWith('Toán');
       if (key === 'Tiếng Việt') return subj.startsWith('Tiếng Việt') || subj.startsWith('Ngữ văn');
       if (key === 'Tiếng Anh') return subj.startsWith('Tiếng Anh');
+      if (key === 'Trạng Nguyên Tiếng Việt') return isTrangNguyenSubject(subj);
       return false;
     });
     
@@ -933,6 +1012,11 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
     if (key === 'Toán') return [`Toán ${currentGradeNum}` as Subject];
     if (key === 'Tiếng Việt') return [`Tiếng Việt ${currentGradeNum}` as Subject];
     if (key === 'Tiếng Anh') return [`Tiếng Anh ${currentGradeNum}` as Subject];
+    if (key === 'Trạng Nguyên Tiếng Việt') {
+      const m = currentGradeNum.match(/Lớp\s*([1-5])/i);
+      if (m && m[1]) return [`Trạng Nguyên Tiếng Việt Lớp ${m[1]}` as Subject];
+      return TRANG_NGUYEN_SUBJECTS;
+    }
     return [];
   };
 
@@ -949,7 +1033,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
     setExpandedSubject(null);
   };
 
-  const handleSelectCategory = (categoryKey: 'Toán' | 'Tiếng Việt' | 'Tiếng Anh') => {
+  const handleSelectCategory = (categoryKey: 'Toán' | 'Tiếng Việt' | 'Tiếng Anh' | 'Trạng Nguyên Tiếng Việt') => {
     const subjects = getAvailableSubjectsForCategory(categoryKey);
     if (subjects.length > 1) {
       setExpandedSubject(categoryKey);
@@ -977,6 +1061,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
   const isEnglishExamSubject = Boolean(
     selectedExamSubject?.includes('Tiếng Anh') || selectedExamSubject?.toLowerCase().includes('english')
   );
+  const isTrangNguyenExamSubject = Boolean(isTrangNguyenSubject(selectedExamSubject));
   const [selectedEnglishPercent, setSelectedEnglishPercent] = useState<number>(() => {
     return selectedExamSubject?.includes('Tiếng Anh') ? 100 : 0;
   });
@@ -984,8 +1069,10 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
   useEffect(() => {
     if (isEnglishExamSubject) {
       setSelectedEnglishPercent(100);
+    } else if (isTrangNguyenExamSubject) {
+      setSelectedEnglishPercent(0);
     }
-  }, [isEnglishExamSubject]);
+  }, [isEnglishExamSubject, isTrangNguyenExamSubject]);
   const [showTeacherAssignments, setShowTeacherAssignments] = useState<boolean>(false);
   const [studyAdvice, setStudyAdvice] = useState<string>('');
   const [isAdviceLoading, setIsAdviceLoading] = useState<boolean>(false);
@@ -1142,7 +1229,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
   }, [userProfile.uid]);
 
   const handleStartSelfQuiz = () => {
-    const finalEnglishPercent = isEnglishExamSubject ? 100 : selectedEnglishPercent;
+    const finalEnglishPercent = isEnglishExamSubject ? 100 : isTrangNguyenExamSubject ? 0 : selectedEnglishPercent;
     onSelectSubject(selectedExamSubject, selectedExamTopic, selectedExamQuestionCount, selectedExamDifficulty, finalEnglishPercent);
   };
 
@@ -1255,18 +1342,22 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
   const mathResults = results.filter(r => r.subject?.startsWith('Toán'));
   const vietResults = results.filter(r => r.subject?.startsWith('Tiếng Việt') || r.subject?.startsWith('Ngữ văn'));
   const engResults = results.filter(r => r.subject?.startsWith('Tiếng Anh'));
+  const trangNguyenResults = results.filter(r => isTrangNguyenSubject(r.subject));
+  const trangNguyenAssignments = assignments.filter(a => isTrangNguyenSubject(a.subject));
+  const trangNguyenSharedResults = standaloneSharedResults.filter(r => isTrangNguyenSubject(r.subject));
 
   const subjectAverages = {
     'Toán': mathResults.reduce((acc, r) => acc + getNormalizedScore10(r), 0) / (mathResults.length || 1),
     'Tiếng Việt': vietResults.reduce((acc, r) => acc + getNormalizedScore10(r), 0) / (vietResults.length || 1),
     'Tiếng Anh': engResults.reduce((acc, r) => acc + getNormalizedScore10(r), 0) / (engResults.length || 1),
+    'Trạng Nguyên TV': trangNguyenResults.reduce((acc, r) => acc + getNormalizedScore10(r), 0) / (trangNguyenResults.length || 1),
   };
 
   const subjectsFeatured = [
     { name: 'Toán học', icon: Calculator, color: 'bg-blue-500', bgLight: 'bg-blue-50 text-blue-600', score: mathResults.length > 0 ? parseFloat(subjectAverages['Toán'].toFixed(1)) : 9.2 },
     { name: 'Tiếng Việt', icon: BookOpen, color: 'bg-emerald-500', bgLight: 'bg-emerald-50 text-emerald-600', score: vietResults.length > 0 ? parseFloat(subjectAverages['Tiếng Việt'].toFixed(1)) : 8.4 },
     { name: 'Tiếng Anh', icon: Languages, color: 'bg-amber-500', bgLight: 'bg-amber-50 text-amber-600', score: engResults.length > 0 ? parseFloat(subjectAverages['Tiếng Anh'].toFixed(1)) : 8.8 },
-    { name: 'Khoa học', icon: Sparkles, color: 'bg-purple-500', bgLight: 'bg-purple-50 text-purple-600', score: 8.1 }
+    { name: 'Trạng Nguyên TV', icon: Award, color: 'bg-rose-500', bgLight: 'bg-rose-50 text-rose-600', score: trangNguyenResults.length > 0 ? parseFloat(subjectAverages['Trạng Nguyên TV'].toFixed(1)) : 8.5 }
   ];
 
   const renderTeacherAssignmentsSection = () => {
@@ -1491,6 +1582,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
 
   const sidebarTabs = [
     { id: 'de-kiem-tra', label: 'Trang chủ', icon: Home },
+    { id: 'trang-nguyen', label: 'Ôn thi Trạng Nguyên TV', icon: Award, badge: trangNguyenAssignments.length > 0 ? trangNguyenAssignments.length : undefined },
     { id: 'ket-qua', label: 'Kết quả học tập', icon: BarChart2 },
     { id: 'bang-xep-hang', label: 'Bảng xếp hạng', icon: Trophy },
     { id: 'trang-chu', label: 'Tổng quan', icon: TrendingUp },
@@ -2471,6 +2563,390 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
             </motion.div>
           )}
 
+          {/* TAB: ÔN THI TRẠNG NGUYÊN TIẾNG VIỆT */}
+          {activeTab === 'trang-nguyen' && (() => {
+            const tnPredefined = PREDEFINED_TOPICS[tnSelectedSubject] || [];
+            const tnCustomClassTopics = classCustomTopics[tnSelectedSubject] || [];
+            const tnActiveTopic = tnCustomTopic.trim() || tnSelectedTopic || tnPredefined[0] || '';
+            const tnAvgScore = trangNguyenResults.length > 0
+              ? (trangNguyenResults.reduce((acc, r) => acc + getNormalizedScore10(r), 0) / trangNguyenResults.length).toFixed(1)
+              : '--';
+
+            return (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="max-w-6xl mx-auto space-y-6"
+              >
+                {/* Header Banner */}
+                <div className="rounded-3xl bg-gradient-to-r from-rose-700 via-red-600 to-amber-600 text-white p-6 md:p-8 shadow-md relative overflow-hidden">
+                  <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-6">
+                    <div className="flex items-center gap-5">
+                      <div className="bg-white/15 backdrop-blur-sm p-2 rounded-3xl border border-white/25 shrink-0">
+                        <CuteTrangNguyenSVG />
+                      </div>
+                      <div className="space-y-1.5">
+                        <span className="inline-block text-[11px] font-bold uppercase tracking-wider px-3 py-0.5 rounded-full bg-amber-300/25 border border-amber-200/40 text-amber-100">
+                          Sân chơi Tiếng Việt Tiểu học • 100% Thuần Việt
+                        </span>
+                        <h2 className="text-2xl md:text-3xl font-black tracking-tight">
+                          Ôn thi Trạng Nguyên Tiếng Việt
+                        </h2>
+                        <p className="text-xs md:text-sm text-rose-50 max-w-xl leading-relaxed">
+                          Luyện chuyên đề ca dao, tục ngữ, thành ngữ, câu đố dân gian, chính tả, luyện từ & câu và thi thử các vòng Sơ khảo, Hương, Hội, Đình.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3 shrink-0 w-full md:w-auto">
+                      <div className="bg-white/15 backdrop-blur-sm rounded-2xl px-4 py-3 text-center border border-white/20">
+                        <p className="text-[10px] font-bold uppercase text-amber-100">Đề GV giao</p>
+                        <p className="text-xl font-black mt-0.5">{trangNguyenAssignments.length}</p>
+                      </div>
+                      <div className="bg-white/15 backdrop-blur-sm rounded-2xl px-4 py-3 text-center border border-white/20">
+                        <p className="text-[10px] font-bold uppercase text-amber-100">Đã luyện</p>
+                        <p className="text-xl font-black mt-0.5">{trangNguyenResults.length}</p>
+                      </div>
+                      <div className="bg-white/15 backdrop-blur-sm rounded-2xl px-4 py-3 text-center border border-white/20">
+                        <p className="text-[10px] font-bold uppercase text-amber-100">Điểm TB</p>
+                        <p className="text-xl font-black mt-0.5">{tnAvgScore}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 1: Đề Ôn thi Trạng Nguyên Tiếng Việt thầy cô giao */}
+                <div className="bg-white rounded-3xl border border-stone-200/80 shadow-sm p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2.5 bg-rose-50 text-rose-600 rounded-2xl border border-rose-100 shrink-0">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-black text-stone-900">
+                          Đề Ôn thi Trạng Nguyên Tiếng Việt thầy cô giao
+                        </h3>
+                        <p className="text-xs text-stone-500">
+                          Các đề thi Trạng Nguyên Tiếng Việt giáo viên giao cho lớp trong năm học {activeSchoolYear}
+                        </p>
+                      </div>
+                    </div>
+                    {(trangNguyenAssignments.length + trangNguyenSharedResults.length) > 0 && (
+                      <span className="text-xs font-bold px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 self-start sm:self-center">
+                        {trangNguyenAssignments.length + trangNguyenSharedResults.length} đề
+                      </span>
+                    )}
+                  </div>
+
+                  {(trangNguyenAssignments.length > 0 || trangNguyenSharedResults.length > 0) ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {trangNguyenAssignments.map((assignment) => {
+                        const myResult = getLatestResultForAssignment(assignment);
+                        const isCompleted = Boolean(myResult);
+                        return (
+                          <div
+                            key={assignment.id}
+                            className={`p-4 rounded-2xl border transition-all flex flex-col justify-between hover:shadow-md ${
+                              isCompleted
+                                ? 'bg-emerald-50/40 border-emerald-200'
+                                : 'bg-rose-50/40 border-rose-200'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-white text-rose-700 border border-rose-200 truncate">
+                                  {assignment.subject}
+                                </span>
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                  isCompleted
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    : 'bg-amber-100 text-amber-800 border border-amber-200'
+                                }`}>
+                                  {isCompleted && myResult
+                                    ? `Đã làm (${myResult.score}/${myResult.totalQuestions || assignment.questions.length})`
+                                    : 'Chưa làm'}
+                                </span>
+                              </div>
+                              <h4 className="text-sm font-bold text-stone-900 line-clamp-2 leading-snug">
+                                {assignment.title}
+                              </h4>
+                            </div>
+                            <div className="flex items-center justify-between pt-3 mt-3 border-t border-stone-200/60">
+                              <span className="text-xs text-stone-500 font-medium">{assignment.questions.length} câu hỏi</span>
+                              <button
+                                onClick={() => onSelectAssignment(assignment)}
+                                className={`px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
+                                  isCompleted
+                                    ? 'bg-white text-emerald-700 border border-emerald-200 hover:bg-emerald-50'
+                                    : 'bg-rose-600 hover:bg-rose-700 text-white shadow-sm'
+                                }`}
+                              >
+                                <span>{isCompleted ? 'Làm lại' : 'Làm bài ngay'}</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {trangNguyenSharedResults.map((res) => {
+                        const shareRefId =
+                          res.sharedTemplateId ||
+                          (res.assignmentId?.startsWith('template_') ? res.assignmentId.replace('template_', '') : '');
+                        return (
+                          <div
+                            key={`tn-shared-${res.id}`}
+                            className="p-4 rounded-2xl border transition-all flex flex-col justify-between bg-emerald-50/40 border-emerald-200 hover:shadow-md"
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-white text-rose-700 border border-rose-200 truncate">
+                                  {res.subject}
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                  Đã làm ({res.score}/{res.totalQuestions})
+                                </span>
+                              </div>
+                              <h4 className="text-sm font-bold text-stone-900 line-clamp-2 leading-snug">
+                                {res.topic}
+                              </h4>
+                            </div>
+                            <div className="flex items-center justify-between pt-3 mt-3 border-t border-stone-200/60">
+                              <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100">
+                                Qua link chia sẻ
+                              </span>
+                              {onOpenSharedExam && shareRefId && (
+                                <button
+                                  onClick={() => onOpenSharedExam(shareRefId)}
+                                  className="px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 bg-white text-emerald-700 border border-emerald-200 hover:bg-emerald-50 cursor-pointer"
+                                >
+                                  <span>Làm lại</span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-5 bg-stone-50 rounded-2xl border border-stone-200/70 text-center">
+                      <p className="text-xs text-stone-600 font-medium">
+                        Hiện chưa có đề Ôn thi Trạng Nguyên Tiếng Việt nào từ thầy cô trong năm học {activeSchoolYear}. Con hãy chọn chuyên đề bên dưới để tự ôn luyện nhé!
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 2: Tự luyện Ôn thi Trạng Nguyên Tiếng Việt */}
+                <div className="bg-white rounded-3xl border border-stone-200/80 shadow-sm p-6 space-y-6">
+                  {/* Grade Switcher */}
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-stone-100">
+                    <div>
+                      <h3 className="text-base font-black text-stone-900">
+                        Tự luyện chuyên đề & Thi thử các vòng
+                      </h3>
+                      <p className="text-xs text-stone-500 mt-0.5">
+                        Chọn khối lớp, chuyên đề ôn tập, số câu hỏi và vòng thi phù hợp
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {TRANG_NGUYEN_SUBJECTS.map((subj) => {
+                        const gradeLabel = subj.replace('Trạng Nguyên Tiếng Việt ', '');
+                        const isActive = tnSelectedSubject === subj;
+                        const isStudentOwnGrade = studentGrade === gradeLabel;
+                        return (
+                          <button
+                            key={subj}
+                            type="button"
+                            onClick={() => handleSelectTnGrade(subj)}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                              isActive
+                                ? 'bg-rose-600 border-rose-600 text-white shadow-sm'
+                                : isStudentOwnGrade
+                                  ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                                  : 'bg-stone-50 border-stone-200 text-stone-600 hover:border-rose-300 hover:text-rose-700'
+                            }`}
+                          >
+                            {gradeLabel}{isStudentOwnGrade ? ' (Lớp con)' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Curated Topics Grid */}
+                  <div className="space-y-3">
+                    <p className="text-xs font-extrabold uppercase tracking-wider text-stone-500">
+                      Chuyên đề {tnSelectedSubject}
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {tnPredefined.map((topic) => {
+                        const isSelected = !tnCustomTopic.trim() && tnSelectedTopic === topic;
+                        const isCompleted = trangNguyenResults.some(
+                          r => r.subject === tnSelectedSubject && r.topic?.trim().toLowerCase() === topic.trim().toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={topic}
+                            type="button"
+                            onClick={() => {
+                              setTnSelectedTopic(topic);
+                              setTnCustomTopic('');
+                            }}
+                            className={`text-left p-4 rounded-2xl border-2 transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                              isSelected
+                                ? 'bg-rose-50 border-rose-500 shadow-sm'
+                                : 'bg-white border-stone-100 hover:border-rose-200 hover:bg-rose-50/30'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className={`p-2 rounded-xl shrink-0 ${
+                                isSelected
+                                  ? 'bg-rose-600 text-white'
+                                  : isCompleted
+                                    ? 'bg-emerald-100 text-emerald-600'
+                                    : 'bg-amber-50 text-amber-600'
+                              }`}>
+                                <Award className="w-4 h-4" />
+                              </div>
+                              <span className={`text-xs sm:text-sm font-bold leading-snug ${
+                                isSelected ? 'text-rose-900' : 'text-stone-800'
+                              }`}>
+                                {topic}
+                              </span>
+                            </div>
+                            <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full shrink-0 border ${
+                              isCompleted
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-stone-50 text-stone-500 border-stone-200'
+                            }`}>
+                              {isCompleted ? '✓ Đã luyện' : 'Chưa làm'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Class custom topics for Trạng Nguyên if teacher added any */}
+                  {tnCustomClassTopics.length > 0 && (
+                    <div className="space-y-3">
+                      <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-600">
+                        Chuyên đề Trạng Nguyên của lớp
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {tnCustomClassTopics.map((topic) => {
+                          const isSelected = !tnCustomTopic.trim() && tnSelectedTopic === topic;
+                          return (
+                            <button
+                              key={topic}
+                              type="button"
+                              onClick={() => {
+                                setTnSelectedTopic(topic);
+                                setTnCustomTopic('');
+                              }}
+                              className={`text-left p-4 rounded-2xl border-2 transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                                isSelected
+                                  ? 'bg-indigo-50 border-indigo-500 shadow-sm'
+                                  : 'bg-white border-stone-100 hover:border-indigo-200'
+                              }`}
+                            >
+                              <span className="text-xs sm:text-sm font-bold text-stone-800">{topic}</span>
+                              <ChevronRight className="w-4 h-4 text-indigo-500 shrink-0" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Custom Topic Input */}
+                  <div className="space-y-2">
+                    <label className="text-xs font-extrabold text-stone-600 block">
+                      Hoặc tự nhập chủ đề / vòng thi Trạng Nguyên con muốn ôn:
+                    </label>
+                    <input
+                      type="text"
+                      value={tnCustomTopic}
+                      onChange={(e) => setTnCustomTopic(e.target.value)}
+                      placeholder="Ví dụ: Đố chữ, Thành ngữ về quê hương, Vòng Thi Hương, Từ đồng nghĩa - trái nghĩa..."
+                      className="w-full px-4 py-3 rounded-2xl border border-stone-200 focus:border-rose-500 focus:ring-2 focus:ring-rose-100 outline-none text-sm text-stone-800 bg-stone-50/50"
+                    />
+                  </div>
+
+                  {/* Configuration Row: Question Count & Round/Difficulty */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2 border-t border-stone-100">
+                    <div className="space-y-2.5">
+                      <label className="text-xs font-extrabold text-stone-700 block">Số lượng câu hỏi:</label>
+                      <div className="grid grid-cols-3 gap-2.5">
+                        {[10, 20, 30].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => setTnQuestionCount(cnt)}
+                            className={`py-3 rounded-2xl border-2 text-xs font-extrabold transition-all cursor-pointer ${
+                              tnQuestionCount === cnt
+                                ? 'bg-rose-600 border-rose-600 text-white shadow-sm'
+                                : 'bg-stone-50 border-stone-200 text-stone-600 hover:border-rose-300'
+                            }`}
+                          >
+                            {cnt} câu
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <label className="text-xs font-extrabold text-stone-700 block">Mức độ / Vòng thi:</label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {[
+                          { value: 'All', label: 'Tổng hợp' },
+                          { value: 'Easy', label: 'Sơ khảo (Dễ)' },
+                          { value: 'Medium', label: 'Vòng Hương' },
+                          { value: 'Hard', label: 'Hội - Đình' }
+                        ].map((d) => (
+                          <button
+                            key={d.value}
+                            type="button"
+                            onClick={() => setTnDifficulty(d.value)}
+                            className={`py-3 px-2 rounded-2xl border-2 text-xs font-extrabold transition-all cursor-pointer ${
+                              tnDifficulty === d.value
+                                ? 'bg-amber-500 border-amber-500 text-white shadow-sm'
+                                : 'bg-stone-50 border-stone-200 text-stone-600 hover:border-amber-300'
+                            }`}
+                          >
+                            {d.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Start CTA */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-gradient-to-r from-rose-50 to-amber-50 border border-rose-200/70">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-rose-600">Chuyên đề đã chọn</p>
+                      <p className="text-sm font-black text-stone-900 truncate">
+                        {tnSelectedSubject} • {tnActiveTopic || 'Chưa chọn chuyên đề'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!tnActiveTopic}
+                      onClick={() => onSelectSubject(tnSelectedSubject, tnActiveTopic, tnQuestionCount, tnDifficulty, 0)}
+                      className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-700 hover:to-amber-700 disabled:bg-stone-300 disabled:cursor-not-allowed text-white font-black text-sm shadow-md flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-all"
+                    >
+                      <Award className="w-4 h-4" />
+                      <span>Bắt đầu ôn thi Trạng Nguyên</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            );
+          })()}
+
           {/* TAB 3: ĐỀ KIỂM TRA (Self-study / Review Section) */}
           {activeTab === 'de-kiem-tra' && (
             <motion.div 
@@ -2641,6 +3117,8 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                               btnBg = "from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-emerald-100";
                             } else if (expandedSubject === 'Tiếng Anh') {
                               btnBg = "from-orange-400 to-amber-500 hover:from-orange-500 hover:to-amber-600 shadow-orange-100";
+                            } else if (expandedSubject === 'Trạng Nguyên Tiếng Việt') {
+                              btnBg = "from-rose-500 to-amber-600 hover:from-rose-600 hover:to-amber-700 shadow-rose-100";
                             }
 
                             return (
@@ -2667,7 +3145,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                         </div>
                       </motion.div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 max-w-4xl mx-auto pt-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 max-w-5xl mx-auto pt-4">
                         {[
                           {
                             key: 'Toán' as const,
@@ -2722,6 +3200,21 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                             ),
                             cardStyle: "border-orange-200 bg-gradient-to-b from-orange-50/40 to-white hover:border-orange-300 hover:shadow-xl hover:scale-[1.03] transition-all text-orange-950 shadow-sm relative overflow-hidden",
                             buttonStyle: "bg-orange-500 hover:bg-orange-600 shadow-md shadow-orange-100"
+                          },
+                          {
+                            key: 'Trạng Nguyên Tiếng Việt' as const,
+                            title: 'Ôn thi Trạng Nguyên TV',
+                            desc: 'Ca dao, tục ngữ, câu đố dân gian và thi thử các vòng Trạng Nguyên!',
+                            illustration: (
+                              <div className="relative flex items-center justify-center">
+                                <CuteTrangNguyenSVG />
+                                <div className="absolute -top-2 -left-2">
+                                  <CuteSmallStar className="w-6 h-6 text-amber-400" />
+                                </div>
+                              </div>
+                            ),
+                            cardStyle: "border-rose-200 bg-gradient-to-b from-rose-50/50 via-amber-50/30 to-white hover:border-rose-300 hover:shadow-xl hover:scale-[1.03] transition-all text-rose-950 shadow-sm relative overflow-hidden",
+                            buttonStyle: "bg-rose-600 hover:bg-rose-700 shadow-md shadow-rose-100"
                           }
                         ].map((category) => {
                           const matched = getAvailableSubjectsForCategory(category.key);
@@ -2732,7 +3225,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                             <div 
                               key={category.key}
                               onClick={() => handleSelectCategory(category.key)}
-                              className={`p-6 rounded-[32px] border-2 flex flex-col items-center text-center justify-between select-none w-full min-h-[290px] cursor-pointer active:scale-[0.98] transition-all ${category.cardStyle}`}
+                              className={`p-5 rounded-[32px] border-2 flex flex-col items-center text-center justify-between select-none w-full min-h-[290px] cursor-pointer active:scale-[0.98] transition-all ${category.cardStyle}`}
                             >
                               <div className="absolute top-4 right-4 opacity-50">
                                 <CuteSparkleMini className="w-4 h-4" />
@@ -2749,14 +3242,14 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                                 <p className="text-[10px] font-black uppercase tracking-widest text-stone-400">
                                   {gradeText ? `Ôn tập • ${gradeText}` : 'Nhiều lớp học'}
                                 </p>
-                                <h5 className="text-xl font-black">{category.title}</h5>
-                                <p className="text-[11px] text-stone-500 font-bold px-2 line-clamp-2 leading-relaxed">
+                                <h5 className="text-lg font-black leading-tight">{category.title}</h5>
+                                <p className="text-[11px] text-stone-500 font-bold px-1 line-clamp-2 leading-relaxed">
                                   {category.desc}
                                 </p>
                               </div>
 
                               <div 
-                                className={`mt-4 px-6 py-2.5 text-xs font-black text-white rounded-full flex items-center gap-2 transition-all ${category.buttonStyle}`}
+                                className={`mt-4 px-5 py-2.5 text-xs font-black text-white rounded-full flex items-center gap-2 transition-all ${category.buttonStyle}`}
                               >
                                 <span>{matched.length > 1 ? 'Chọn lớp' : 'Chọn môn'}</span>
                                 <ArrowRight className="w-4 h-4" />
@@ -2800,8 +3293,12 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                       </button>
                       <div className="flex items-center gap-2">
                         <span className="text-[10px] font-extrabold uppercase tracking-widest text-stone-400">Môn học đang chọn:</span>
-                        <span className="text-xs font-black text-blue-600 bg-blue-50 px-3 py-1 rounded-full border border-blue-100 shadow-sm flex items-center gap-1.5">
-                          {selectedExamSubject.startsWith('Toán') ? <CuteRulerMini className="w-4 h-4 text-blue-500" /> : selectedExamSubject.startsWith('Tiếng Việt') ? <CutePencilMini className="w-4 h-4 text-emerald-500" /> : <CuteLightbulbMini className="w-4 h-4 text-orange-500" />}
+                        <span className={`text-xs font-black px-3 py-1 rounded-full border shadow-sm flex items-center gap-1.5 ${
+                          isTrangNguyenSubject(selectedExamSubject)
+                            ? 'text-rose-700 bg-rose-50 border-rose-200'
+                            : 'text-blue-600 bg-blue-50 border-blue-100'
+                        }`}>
+                          {isTrangNguyenSubject(selectedExamSubject) ? <Award className="w-4 h-4 text-rose-600" /> : selectedExamSubject.startsWith('Toán') ? <CuteRulerMini className="w-4 h-4 text-blue-500" /> : selectedExamSubject.startsWith('Tiếng Việt') ? <CutePencilMini className="w-4 h-4 text-emerald-500" /> : <CuteLightbulbMini className="w-4 h-4 text-orange-500" />}
                           {selectedExamSubject}
                         </span>
                       </div>
@@ -3012,7 +3509,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                         </div>
 
                         {/* English Questions Percentage Selector (0% to 100%) - CHỈ HIỂN THỊ VỚI MÔN TOÁN & TIẾNG VIỆT */}
-                        {!isEnglishExamSubject && (
+                        {!isEnglishExamSubject && !isTrangNguyenExamSubject && (
                           <div className="space-y-3 pt-2 border-t border-stone-100">
                             <div className="flex items-center justify-between">
                               <label className="text-xs font-black text-stone-700 flex items-center gap-1.5">
@@ -3525,6 +4022,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                         <option value="Toán">Môn Toán</option>
                         <option value="Tiếng Việt">Môn Tiếng Việt</option>
                         <option value="Tiếng Anh">Môn Tiếng Anh</option>
+                        <option value="Trạng Nguyên Tiếng Việt">Ôn thi Trạng Nguyên Tiếng Việt</option>
                       </select>
                     </div>
                   )}

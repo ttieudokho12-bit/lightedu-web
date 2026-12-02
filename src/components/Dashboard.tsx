@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { BookOpen, Calculator, Languages, History } from 'lucide-react';
-import { Subject, SUBJECTS } from '../types';
+import { BookOpen, Calculator, Languages, History, Award } from 'lucide-react';
+import { Subject, SUBJECTS, isTrangNguyenSubject } from '../types';
 
 interface DashboardProps {
   onSelectSubject: (subject: Subject) => void;
@@ -9,6 +9,7 @@ interface DashboardProps {
 }
 
 const getSubjectIcon = (subject: string) => {
+  if (isTrangNguyenSubject(subject)) return Award;
   if (subject.startsWith('Toán')) return Calculator;
   if (subject.startsWith('Tiếng Việt')) return BookOpen;
   if (subject.startsWith('Tiếng Anh')) return Languages;
@@ -16,6 +17,7 @@ const getSubjectIcon = (subject: string) => {
 };
 
 const getSubjectColor = (subject: string) => {
+  if (isTrangNguyenSubject(subject)) return 'bg-rose-50 text-rose-600 border-rose-100';
   if (subject.startsWith('Toán')) return 'bg-blue-50 text-blue-600 border-blue-100';
   if (subject.startsWith('Tiếng Việt')) return 'bg-orange-50 text-orange-600 border-orange-100';
   if (subject.startsWith('Tiếng Anh')) return 'bg-emerald-50 text-emerald-600 border-emerald-100';

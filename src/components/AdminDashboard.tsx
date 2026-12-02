@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { UserPlus, Users, Trash2, Shield, GraduationCap, UserCheck, Mail, Lock, User as UserIcon, Loader2, Search, FileText, CheckCircle2, AlertCircle, Download, School, Pencil, X, BookOpenCheck, Key, Calendar, Plus, MapPin, Copy } from 'lucide-react';
+import { UserPlus, Users, Trash2, Shield, GraduationCap, UserCheck, Mail, Lock, User as UserIcon, Loader2, Search, FileText, CheckCircle2, AlertCircle, Download, School, Pencil, X, BookOpenCheck, Key, Calendar, Plus, MapPin, Copy, Award } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { db, auth, handleFirestoreError, OperationType, cleanFirestoreData } from '../firebase';
 import { collection, query, onSnapshot, doc, setDoc, updateDoc, deleteDoc, getDocs, where } from 'firebase/firestore';
-import { UserProfile, ClassRoom, Subject, SUBJECTS, DEFAULT_SCHOOL_YEAR, PRESET_SCHOOL_YEARS } from '../types';
+import { UserProfile, ClassRoom, Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, PREDEFINED_TOPICS, DEFAULT_SCHOOL_YEAR, PRESET_SCHOOL_YEARS } from '../types';
 import { initializeApp, getApp, getApps } from 'firebase/app';
 import { getAuth, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -58,6 +58,7 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
       setBulkClassId('');
       setBulkSelectedTeacherClassIds([]);
       setSelectedTopicClassId('');
+      setTnTopicSelectedClassIds([]);
       setBulkResults([]);
     }
   }, [selectedSchoolYearProp]);
@@ -87,6 +88,13 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
   const [selectedTopicSubject, setSelectedTopicSubject] = useState<Subject>('Toán Lớp 1');
   const [newCustomTopic, setNewCustomTopic] = useState('');
   const [isAddingTopic, setIsAddingTopic] = useState(false);
+
+  // Dedicated Trạng Nguyên Tiếng Việt Topics Management State
+  const [tnTopicSubject, setTnTopicSubject] = useState<Subject>('Trạng Nguyên Tiếng Việt Lớp 1');
+  const [tnTopicSelectedClassIds, setTnTopicSelectedClassIds] = useState<string[]>([]);
+  const [tnNewTopics, setTnNewTopics] = useState('');
+  const [isAddingTnTopic, setIsAddingTnTopic] = useState(false);
+  const [topicsListCategoryFilter, setTopicsListCategoryFilter] = useState<'all' | 'trang-nguyen' | 'standard'>('all');
   
   // New User Form
   const [displayName, setDisplayName] = useState('');
@@ -270,6 +278,7 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
     setBulkClassId('');
     setBulkSelectedTeacherClassIds([]);
     setSelectedTopicClassId('');
+    setTnTopicSelectedClassIds([]);
     setBulkResults([]);
   };
 
@@ -775,12 +784,79 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
           if (selectedClassId === cls.id) setSelectedClassId('');
           if (bulkClassId === cls.id) setBulkClassId('');
           if (selectedTopicClassId === cls.id) setSelectedTopicClassId('');
+          setTnTopicSelectedClassIds(prev => prev.filter(id => id !== cls.id));
         } catch (err) {
           console.error('Error deleting class:', err);
           alert('Lỗi khi xóa lớp học');
         }
       }
     });
+  };
+
+  const handleToggleTnClassId = (classId: string) => {
+    setTnTopicSelectedClassIds(prev =>
+      prev.includes(classId) ? prev.filter(id => id !== classId) : [...prev, classId]
+    );
+  };
+
+  const handleSelectTnClassesByGrade = (targetSubject: Subject = tnTopicSubject) => {
+    const gradeDigit = extractGradeDigit(targetSubject);
+    if (!gradeDigit) return;
+    const matchedIds = classesInYear
+      .filter(cls => extractGradeDigit(cls.name) === gradeDigit)
+      .map(cls => cls.id);
+    if (matchedIds.length === 0) {
+      alert(`Chưa có lớp Khối ${gradeDigit} nào trong Năm học ${selectedSchoolYear}.`);
+      return;
+    }
+    setTnTopicSelectedClassIds(matchedIds);
+  };
+
+  const handleAddTrangNguyenTopics = async () => {
+    if (tnTopicSelectedClassIds.length === 0 || !tnNewTopics.trim()) return;
+    const topicsToAdd = tnNewTopics
+      .split('\n')
+      .map(t => t.trim())
+      .filter(t => t.length > 0);
+    if (topicsToAdd.length === 0) return;
+
+    setIsAddingTnTopic(true);
+    try {
+      const targetClasses = classesInYear.filter(c => tnTopicSelectedClassIds.includes(c.id));
+      if (targetClasses.length === 0) {
+        throw new Error('Không tìm thấy lớp học đã chọn');
+      }
+
+      await Promise.all(
+        targetClasses.map(cls => {
+          const currentCustomTopics = cls.customTopics || {};
+          const currentSubjectTopics = currentCustomTopics[tnTopicSubject] || [];
+          const mergedTopics = [...currentSubjectTopics];
+          for (const t of topicsToAdd) {
+            if (!mergedTopics.includes(t)) {
+              mergedTopics.push(t);
+            }
+          }
+          const updatedCustomTopics = {
+            ...currentCustomTopics,
+            [tnTopicSubject]: mergedTopics
+          };
+          return setDoc(
+            doc(db, 'classes', cls.id),
+            { customTopics: updatedCustomTopics },
+            { merge: true }
+          );
+        })
+      );
+
+      setTnNewTopics('');
+      alert(`Đã thêm ${topicsToAdd.length} chủ đề ${tnTopicSubject} cho ${targetClasses.length} lớp học!`);
+    } catch (error) {
+      console.error('Error adding Trạng Nguyên topics:', error);
+      alert('Lỗi khi thêm chủ đề Trạng Nguyên Tiếng Việt');
+    } finally {
+      setIsAddingTnTopic(false);
+    }
   };
 
   const handleAddCustomTopic = async () => {
@@ -1913,6 +1989,222 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
             </div>
           </div>
 
+          {/* Dedicated Trạng Nguyên Tiếng Việt Topics Management */}
+          <div className="bg-white p-5 md:p-6 rounded-2xl border border-rose-200 shadow-sm space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className="text-base md:text-lg font-bold text-stone-900 flex items-center gap-2">
+                  <Award className="w-5 h-5 text-rose-600 shrink-0" />
+                  <span>Trạng Nguyên Tiếng Việt</span>
+                </h3>
+                <p className="text-xs text-stone-500">
+                  Thêm chuyên đề / chủ đề Ôn thi Trạng Nguyên Tiếng Việt cho các lớp ({selectedSchoolYear})
+                </p>
+              </div>
+              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 shrink-0">
+                Lớp 1–5
+              </span>
+            </div>
+
+            {/* Grade Selector for Trạng Nguyên */}
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-mono uppercase tracking-widest text-stone-400 ml-1">
+                Khối lớp Trạng Nguyên Tiếng Việt
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {TRANG_NGUYEN_SUBJECTS.map((subj, idx) => {
+                  const isActive = tnTopicSubject === subj;
+                  return (
+                    <button
+                      key={subj}
+                      type="button"
+                      onClick={() => setTnTopicSubject(subj)}
+                      className={`py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                          : 'bg-stone-50 border-stone-200 text-stone-700 hover:border-rose-300 hover:bg-rose-50/60'
+                      }`}
+                    >
+                      Lớp {idx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Multi-class Selector */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="text-[10px] font-mono uppercase tracking-widest text-stone-400 ml-1">
+                  Áp dụng cho lớp ({tnTopicSelectedClassIds.length}/{classesInYear.length})
+                </label>
+                {classesInYear.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTnClassesByGrade(tnTopicSubject)}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                    >
+                      Chọn lớp Khối {extractGradeDigit(tnTopicSubject)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (tnTopicSelectedClassIds.length === classesInYear.length) {
+                          setTnTopicSelectedClassIds([]);
+                        } else {
+                          setTnTopicSelectedClassIds(classesInYear.map(c => c.id));
+                        }
+                      }}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-stone-100 text-stone-700 hover:bg-stone-200 cursor-pointer"
+                    >
+                      {tnTopicSelectedClassIds.length === classesInYear.length ? 'Bỏ chọn' : 'Tất cả'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {classesInYear.length === 0 ? (
+                <p className="text-xs text-stone-400 italic p-3 bg-stone-50 rounded-xl border border-stone-100">
+                  Chưa có lớp học nào trong Năm học {selectedSchoolYear}. Hãy tạo lớp ở phía trên trước.
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto p-2 rounded-xl border border-stone-200 bg-stone-50/50 grid grid-cols-2 gap-1.5">
+                  {classesInYear.map((cls) => {
+                    const checked = tnTopicSelectedClassIds.includes(cls.id);
+                    const existingCount = (cls.customTopics?.[tnTopicSubject] || []).length;
+                    return (
+                      <label
+                        key={cls.id}
+                        className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-all ${
+                          checked
+                            ? 'bg-rose-50 border-rose-300 text-rose-900 font-bold'
+                            : 'bg-white border-stone-200 text-stone-700 hover:border-rose-200'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleTnClassId(cls.id)}
+                            className="accent-rose-600 rounded shrink-0"
+                          />
+                          <span className="truncate">{cls.name}</span>
+                        </span>
+                        {existingCount > 0 && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 shrink-0">
+                            {existingCount}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Suggested Trạng Nguyên Topics (Quick Click to Append) */}
+            {(PREDEFINED_TOPICS[tnTopicSubject] || []).length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-mono uppercase tracking-widest text-stone-400 ml-1">
+                  Gợi ý nhanh (bấm để đưa vào ô nhập)
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+                  {(PREDEFINED_TOPICS[tnTopicSubject] || []).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setTnNewTopics(prev => {
+                          const lines = prev.split('\n').map(l => l.trim()).filter(Boolean);
+                          if (lines.includes(preset)) return prev;
+                          return lines.length > 0 ? `${lines.join('\n')}\n${preset}` : preset;
+                        });
+                      }}
+                      className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-amber-50/80 hover:bg-amber-100 text-amber-900 border border-amber-200/80 text-left transition-colors cursor-pointer"
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Topic Input & Submit */}
+            <div className="space-y-2">
+              <label className="text-[10px] font-mono uppercase tracking-widest text-stone-400 ml-1">
+                Các chủ đề Trạng Nguyên muốn thêm (Mỗi dòng một chủ đề)
+              </label>
+              <textarea
+                rows={4}
+                placeholder={"Ví dụ:\nÔn thi Vòng Sơ khảo - Chính tả & Ngữ âm\nCa dao, tục ngữ về gia đình & quê hương\nCâu đố dân gian và đố chữ thông minh"}
+                value={tnNewTopics}
+                onChange={(e) => setTnNewTopics(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm outline-none focus:ring-2 focus:ring-rose-500 font-sans resize-y min-h-[96px]"
+              />
+              <button
+                type="button"
+                onClick={handleAddTrangNguyenTopics}
+                disabled={isAddingTnTopic || tnTopicSelectedClassIds.length === 0 || !tnNewTopics.trim()}
+                className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs disabled:bg-stone-200 disabled:text-stone-400 transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                {isAddingTnTopic ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <Award className="w-3.5 h-3.5" />
+                    <span>
+                      Thêm chủ đề Trạng Nguyên{tnTopicSelectedClassIds.length > 0 ? ` (${tnTopicSelectedClassIds.length} lớp)` : ''}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Existing Trạng Nguyên topics for selected classes */}
+            {tnTopicSelectedClassIds.length > 0 && (
+              <div className="border-t border-rose-100 pt-3 space-y-2">
+                <p className="text-[10px] font-mono uppercase tracking-widest text-rose-500 ml-1">
+                  Chủ đề {tnTopicSubject} hiện có của các lớp đã chọn:
+                </p>
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {classesInYear
+                    .filter(cls => tnTopicSelectedClassIds.includes(cls.id))
+                    .map(cls => {
+                      const topics = cls.customTopics?.[tnTopicSubject] || [];
+                      return (
+                        <div key={cls.id} className="p-2.5 rounded-xl bg-rose-50/40 border border-rose-100 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs font-bold text-rose-900">
+                            <span>{cls.name}</span>
+                            <span className="text-[10px] text-rose-600">{topics.length} chủ đề</span>
+                          </div>
+                          {topics.length === 0 ? (
+                            <p className="text-[11px] text-stone-400 italic">Chưa có chủ đề tự thêm.</p>
+                          ) : (
+                            <div className="space-y-1">
+                              {topics.map((topic, idx) => (
+                                <div key={idx} className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-rose-100 text-xs text-stone-700">
+                                  <span className="truncate pr-2">{topic}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCustomTopic(cls.id, tnTopicSubject, topic)}
+                                    className="text-stone-400 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
+                                    title="Xóa chủ đề này"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Custom Topics Management */}
           <div className="bg-white p-5 md:p-6 rounded-2xl border border-stone-200 shadow-sm">
             <h3 className="text-base md:text-lg font-bold text-stone-900 mb-4 md:mb-6 flex items-center gap-2">
@@ -2401,29 +2693,79 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
                     </div>
                   </div>
 
-                  {classesWithTopics.length === 0 && inheritedFallbackClasses.length === 0 ? (
-                    <div className="text-center py-10 bg-stone-50 rounded-xl border border-dashed border-stone-200">
-                      <p className="text-xs text-stone-400 italic">Chưa có chủ đề tự thêm nào cho các lớp học trong Năm học {selectedSchoolYear}.</p>
-                      <p className="text-[10px] text-stone-400 mt-1">Sử dụng mục "Thêm chủ đề cho lớp" bên trái để tạo chủ đề.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-6">
-                      {inheritedFallbackClasses.length > 0 && (
-                        <div className="space-y-4">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-indigo-50/70 border border-indigo-100">
-                            <p className="text-xs font-bold text-indigo-800">
-                              Đang áp dụng tự động {inheritedFallbackClasses.length} lớp chủ đề từ Năm học {SOURCE_TOPICS_SCHOOL_YEAR} cho Năm học {TARGET_INHERIT_SCHOOL_YEAR}
-                            </p>
-                            <span className="text-[10px] font-mono font-bold text-indigo-600">
-                              Học sinh {TARGET_INHERIT_SCHOOL_YEAR} đã thấy ngay các chủ đề này
-                            </span>
-                          </div>
-                          {inheritedFallbackClasses.map((cls) => {
-                            const subjectsWithTopics = Object.entries(cls.customTopics || {}).filter(
-                              ([_, topics]) => Array.isArray(topics) && topics.length > 0
-                            ) as [Subject, string[]][];
+                  {/* Filter tabs: Tất cả / Trạng Nguyên Tiếng Việt / Môn học chính */}
+                  <div className="flex flex-wrap items-center gap-2 mb-5">
+                    {[
+                      { id: 'all' as const, label: 'Tất cả môn học' },
+                      { id: 'trang-nguyen' as const, label: 'Trạng Nguyên Tiếng Việt' },
+                      { id: 'standard' as const, label: 'Toán / Tiếng Việt / Tiếng Anh' }
+                    ].map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setTopicsListCategoryFilter(tab.id)}
+                        className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          topicsListCategoryFilter === tab.id
+                            ? tab.id === 'trang-nguyen'
+                              ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                              : 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                            : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
 
-                            return (
+                  {(() => {
+                    const filterSubjectEntries = (customTopics?: Record<string, string[]>) =>
+                      (Object.entries(customTopics || {}).filter(
+                        ([subj, topics]) => {
+                          if (!Array.isArray(topics) || topics.length === 0) return false;
+                          if (topicsListCategoryFilter === 'trang-nguyen') return isTrangNguyenSubject(subj);
+                          if (topicsListCategoryFilter === 'standard') return !isTrangNguyenSubject(subj);
+                          return true;
+                        }
+                      ) as [Subject, string[]][]);
+
+                    const filteredInherited = inheritedFallbackClasses
+                      .map(cls => ({ cls, subjectsWithTopics: filterSubjectEntries(cls.customTopics) }))
+                      .filter(item => item.subjectsWithTopics.length > 0);
+
+                    const filteredActive = classesWithTopics
+                      .map(cls => ({ cls, subjectsWithTopics: filterSubjectEntries(cls.customTopics) }))
+                      .filter(item => item.subjectsWithTopics.length > 0);
+
+                    if (filteredActive.length === 0 && filteredInherited.length === 0) {
+                      return (
+                        <div className="text-center py-10 bg-stone-50 rounded-xl border border-dashed border-stone-200">
+                          <p className="text-xs text-stone-400 italic">
+                            {topicsListCategoryFilter === 'trang-nguyen'
+                              ? `Chưa có chủ đề Trạng Nguyên Tiếng Việt nào cho các lớp học trong Năm học ${selectedSchoolYear}.`
+                              : `Chưa có chủ đề tự thêm nào cho các lớp học trong Năm học ${selectedSchoolYear}.`}
+                          </p>
+                          <p className="text-[10px] text-stone-400 mt-1">
+                            {topicsListCategoryFilter === 'trang-nguyen'
+                              ? 'Sử dụng mục "Trạng Nguyên Tiếng Việt" bên trái để thêm chủ đề cho các lớp.'
+                              : 'Sử dụng mục "Trạng Nguyên Tiếng Việt" hoặc "Thêm chủ đề cho lớp" bên trái để tạo chủ đề.'}
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-6">
+                        {filteredInherited.length > 0 && (
+                          <div className="space-y-4">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-indigo-50/70 border border-indigo-100">
+                              <p className="text-xs font-bold text-indigo-800">
+                                Đang áp dụng tự động {filteredInherited.length} lớp chủ đề từ Năm học {SOURCE_TOPICS_SCHOOL_YEAR} cho Năm học {TARGET_INHERIT_SCHOOL_YEAR}
+                              </p>
+                              <span className="text-[10px] font-mono font-bold text-indigo-600">
+                                Học sinh {TARGET_INHERIT_SCHOOL_YEAR} đã thấy ngay các chủ đề này
+                              </span>
+                            </div>
+                            {filteredInherited.map(({ cls, subjectsWithTopics }) => (
                               <div key={`inherited-${cls.id}`} className="p-4 rounded-xl border border-indigo-100 bg-indigo-50/20 space-y-4">
                                 <div className="flex items-center gap-2 pb-2 border-b border-indigo-100 flex-wrap">
                                   <School className="w-4 h-4 text-indigo-600" />
@@ -2440,21 +2782,24 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                   {subjectsWithTopics.map(([subj, topics]) => {
+                                    const isTrangNguyen = isTrangNguyenSubject(subj);
                                     const isMath = subj.startsWith('Toán');
                                     const isVietnamese = subj.startsWith('Tiếng Việt') || subj.startsWith('Ngữ văn');
-                                    const badgeColor = isMath
-                                      ? 'bg-blue-100 text-blue-800'
-                                      : isVietnamese
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : 'bg-purple-100 text-purple-800';
+                                    const badgeColor = isTrangNguyen
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : isMath
+                                        ? 'bg-blue-100 text-blue-800'
+                                        : isVietnamese
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-purple-100 text-purple-800';
 
                                     return (
                                       <div key={subj} className="p-3 rounded-lg border border-stone-200 bg-white flex flex-col justify-between space-y-3 shadow-sm">
-                                        <div className="flex items-center justify-between">
+                                        <div className="flex items-center justify-between gap-2">
                                           <span className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${badgeColor}`}>
                                             {subj}
                                           </span>
-                                          <span className="text-[10px] text-stone-400 font-bold">
+                                          <span className="text-[10px] text-stone-400 font-bold shrink-0">
                                             {topics.length} chủ đề
                                           </span>
                                         </div>
@@ -2471,16 +2816,10 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
                                   })}
                                 </div>
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {classesWithTopics.map((cls) => {
-                        const subjectsWithTopics = Object.entries(cls.customTopics || {}).filter(
-                          ([_, topics]) => Array.isArray(topics) && topics.length > 0
-                        ) as [Subject, string[]][];
-
-                        return (
+                            ))}
+                          </div>
+                        )}
+                        {filteredActive.map(({ cls, subjectsWithTopics }) => (
                           <div key={cls.id} className="p-4 rounded-xl border border-stone-100 bg-stone-50/50 space-y-4">
                             <div className="flex items-center gap-2 pb-2 border-b border-stone-100">
                               <School className="w-4 h-4 text-purple-600" />
@@ -2494,21 +2833,24 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               {subjectsWithTopics.map(([subj, topics]) => {
+                                const isTrangNguyen = isTrangNguyenSubject(subj);
                                 const isMath = subj.startsWith('Toán');
                                 const isVietnamese = subj.startsWith('Tiếng Việt') || subj.startsWith('Ngữ văn');
-                                const badgeColor = isMath 
-                                  ? 'bg-blue-100 text-blue-800' 
-                                  : isVietnamese 
-                                    ? 'bg-emerald-100 text-emerald-800' 
-                                    : 'bg-purple-100 text-purple-800';
+                                const badgeColor = isTrangNguyen
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : isMath
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : isVietnamese
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-purple-100 text-purple-800';
 
                                 return (
                                   <div key={subj} className="p-3 rounded-lg border border-stone-150 bg-white flex flex-col justify-between space-y-3 shadow-sm">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex items-center justify-between gap-2">
                                       <span className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${badgeColor}`}>
                                         {subj}
                                       </span>
-                                      <span className="text-[10px] text-stone-400 font-bold">
+                                      <span className="text-[10px] text-stone-400 font-bold shrink-0">
                                         {topics.length} chủ đề
                                       </span>
                                     </div>
@@ -2523,7 +2865,7 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
                                           <button
                                             type="button"
                                             onClick={() => handleDeleteCustomTopic(cls.id, subj, topic)}
-                                            className="text-stone-400 hover:text-red-500 transition-colors p-0.5"
+                                            className="text-stone-400 hover:text-red-500 transition-colors p-0.5 cursor-pointer"
                                             title="Xóa chủ đề này"
                                           >
                                             <Trash2 className="w-3.5 h-3.5" />
@@ -2536,10 +2878,10 @@ export default function AdminDashboard({ selectedSchoolYear: selectedSchoolYearP
                               })}
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </>
               );
             })()}

@@ -86,7 +86,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
   if (isCustomMode) {
     return (
-      <div className="space-y-1">
+      <div key="searchable-custom-mode" className="space-y-1">
         <div className="flex items-center justify-between px-2">
           <label className="text-[10px] font-mono uppercase tracking-widest text-stone-400">
             {label} {required && <span className="text-red-400">*</span>}
@@ -111,7 +111,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
           <input
             type="text"
             placeholder={customPlaceholder}
-            value={value}
+            value={value ?? ''}
             onChange={(e) => onChange(e.target.value)}
             className={`w-full pl-10 pr-9 py-3 rounded-xl border border-stone-200 text-sm outline-none focus:ring-2 ${ringClass} bg-white`}
             required={required}
@@ -132,7 +132,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
   }
 
   return (
-    <div className="space-y-1 relative" ref={containerRef}>
+    <div key="searchable-dropdown-mode" className="space-y-1 relative" ref={containerRef}>
       <div className="flex items-center justify-between px-2">
         <label className="text-[10px] font-mono uppercase tracking-widest text-stone-400">
           {label} {required && <span className="text-red-400">*</span>}
@@ -324,7 +324,7 @@ export const LocationSchoolSelector: React.FC<LocationSchoolSelectorProps> = ({
             <input
               type="text"
               placeholder="Nhập tên xã / phường..."
-              value={communeName}
+              value={communeName ?? ''}
               onChange={(e) => onCommuneChange(e.target.value)}
               className={`w-full pl-10 pr-4 py-3 rounded-xl border border-stone-200 text-sm outline-none focus:ring-2 ${
                 accent === 'blue' ? 'focus:ring-blue-500' : 'focus:ring-emerald-500'
@@ -361,7 +361,7 @@ export const LocationSchoolSelector: React.FC<LocationSchoolSelectorProps> = ({
             <input
               type="text"
               placeholder="Nhập tên trường học..."
-              value={schoolName}
+              value={schoolName ?? ''}
               onChange={(e) => onSchoolChange(e.target.value)}
               className={`w-full pl-10 pr-4 py-3 rounded-xl border border-stone-200 text-sm outline-none focus:ring-2 ${
                 accent === 'blue' ? 'focus:ring-blue-500' : 'focus:ring-emerald-500'

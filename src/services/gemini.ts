@@ -1,6 +1,7 @@
 import { Question, Subject } from "../types";
 import * as mammoth from "mammoth";
 import * as XLSX from "xlsx";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 export async function generateQuestions(subject: Subject, topic: string, count: number, customInstructions?: string, difficulty?: string, englishPercent?: number): Promise<Question[]> {
   try {
@@ -62,14 +63,97 @@ export async function generateTiltQuestions(params: {
   }
 }
 
-export async function generateQuestionsFromContent(subject: Subject, content: string, count: number, customInstructions?: string, difficulty?: string, englishPercent?: number): Promise<Question[]> {
+export interface SourceExtractionOptions {
+  preserveSourceQuestions?: boolean;
+  useSourceQuestionCount?: boolean;
+  onProgress?: (statusText: string) => void;
+}
+
+const DIRECT_INLINE_THRESHOLD = 8 * 1024 * 1024; // Files <= 8MB use fast inlineData; larger files stream via chunked upload + Gemini Files API
+const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024; // 4MB chunks bypass HTTP proxy body limits cleanly
+
+async function uploadLargeFileInChunks(
+  file: File,
+  mimeType: string,
+  onProgress?: (statusText: string) => void
+): Promise<{ fileUri: string; fileName?: string; mimeType: string }> {
+  const initRes = await fetch('/api/uploads/init', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileName: file.name, mimeType }),
+  });
+  if (!initRes.ok) {
+    const err = await initRes.json().catch(() => ({}));
+    throw new Error(err.error || `Không thể khởi tạo tải tệp "${file.name}".`);
+  }
+  const { uploadId } = await initRes.json();
+
+  try {
+    const totalChunks = Math.max(1, Math.ceil(file.size / UPLOAD_CHUNK_SIZE));
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * UPLOAD_CHUNK_SIZE;
+      const end = Math.min(file.size, start + UPLOAD_CHUNK_SIZE);
+      const slice = file.slice(start, end);
+      const pct = Math.min(99, Math.round(((chunkIndex + 1) / totalChunks) * 100));
+      onProgress?.(`Đang tải lên "${file.name}" (${pct}%)...`);
+
+      const chunkRes = await fetch('/api/uploads/chunk', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'x-upload-id': uploadId,
+          'x-chunk-index': String(chunkIndex),
+        },
+        body: slice,
+      });
+      if (!chunkRes.ok) {
+        const err = await chunkRes.json().catch(() => ({}));
+        throw new Error(err.error || `Lỗi khi tải lên tệp "${file.name}" ở phần ${chunkIndex + 1}/${totalChunks}.`);
+      }
+    }
+
+    onProgress?.(`Đang đồng bộ tài liệu "${file.name}" lên hệ thống AI...`);
+    const completeRes = await fetch('/api/uploads/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uploadId }),
+    });
+    if (!completeRes.ok) {
+      const err = await completeRes.json().catch(() => ({}));
+      throw new Error(err.error || `Không thể xử lý tệp "${file.name}" trên máy chủ AI.`);
+    }
+    return await completeRes.json();
+  } catch (err) {
+    fetch(`/api/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {});
+    throw err;
+  }
+}
+
+export async function generateQuestionsFromContent(
+  subject: Subject,
+  content: string,
+  count: number,
+  customInstructions?: string,
+  difficulty?: string,
+  englishPercent?: number,
+  options?: SourceExtractionOptions
+): Promise<Question[]> {
   try {
     const response = await fetch('/api/gemini/generate-questions-from-content', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ subject, content, count, customInstructions, difficulty, englishPercent }),
+      body: JSON.stringify({
+        subject,
+        content,
+        count,
+        customInstructions,
+        difficulty,
+        englishPercent,
+        preserveSourceQuestions: Boolean(options?.preserveSourceQuestions),
+        useSourceQuestionCount: Boolean(options?.useSourceQuestionCount),
+      }),
     });
     
     if (!response.ok) {
@@ -84,8 +168,205 @@ export async function generateQuestionsFromContent(subject: Subject, content: st
   }
 }
 
-export async function generateQuestionsFromFiles(subject: Subject, files: File[], count: number, customInstructions?: string, difficulty?: string, englishPercent?: number): Promise<Question[]> {
+async function compressDataUrlToJpeg(
+  dataUrl: string,
+  maxDim: number = 760,
+  quality: number = 0.8
+): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let width = img.naturalWidth || img.width || 0;
+        let height = img.naturalHeight || img.height || 0;
+        if (width <= 0 || height <= 0) {
+          resolve(dataUrl);
+          return;
+        }
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        // White background so transparent PNG diagrams stay legible
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+async function cropDataUrlByBox(
+  dataUrl: string,
+  box: [number, number, number, number],
+  maxDim: number = 760,
+  quality: number = 0.82
+): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (w <= 0 || h <= 0) {
+          resolve(undefined);
+          return;
+        }
+        const [rawYmin, rawXmin, rawYmax, rawXmax] = box;
+        // Small 1.5% padding so diagram borders & labels are never clipped
+        const pad = 15;
+        const ymin = Math.max(0, rawYmin - pad) / 1000;
+        const xmin = Math.max(0, rawXmin - pad) / 1000;
+        const ymax = Math.min(1000, rawYmax + pad) / 1000;
+        const xmax = Math.min(1000, rawXmax + pad) / 1000;
+
+        const sx = Math.floor(xmin * w);
+        const sy = Math.floor(ymin * h);
+        const sw = Math.max(10, Math.ceil((xmax - xmin) * w));
+        const sh = Math.max(10, Math.ceil((ymax - ymin) * h));
+        if (sw < 20 || sh < 20) {
+          resolve(undefined);
+          return;
+        }
+
+        let dw = sw;
+        let dh = sh;
+        if (dw > maxDim || dh > maxDim) {
+          if (dw > dh) {
+            dh = Math.round((dh * maxDim) / dw);
+            dw = maxDim;
+          } else {
+            dw = Math.round((dw * maxDim) / dh);
+            dh = maxDim;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = dw;
+        canvas.height = dh;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(undefined);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, dw, dh);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = dataUrl;
+  });
+}
+
+async function cropCanvasByBox(
+  sourceCanvas: HTMLCanvasElement,
+  box: [number, number, number, number],
+  maxDim: number = 760,
+  quality: number = 0.82
+): Promise<string | undefined> {
+  try {
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+    if (w <= 0 || h <= 0) return undefined;
+    const [rawYmin, rawXmin, rawYmax, rawXmax] = box;
+    const pad = 15;
+    const ymin = Math.max(0, rawYmin - pad) / 1000;
+    const xmin = Math.max(0, rawXmin - pad) / 1000;
+    const ymax = Math.min(1000, rawYmax + pad) / 1000;
+    const xmax = Math.min(1000, rawXmax + pad) / 1000;
+
+    const sx = Math.floor(xmin * w);
+    const sy = Math.floor(ymin * h);
+    const sw = Math.max(10, Math.ceil((xmax - xmin) * w));
+    const sh = Math.max(10, Math.ceil((ymax - ymin) * h));
+    if (sw < 20 || sh < 20) return undefined;
+
+    let dw = sw;
+    let dh = sh;
+    if (dw > maxDim || dh > maxDim) {
+      if (dw > dh) {
+        dh = Math.round((dh * maxDim) / dw);
+        dw = maxDim;
+      } else {
+        dw = Math.round((dw * maxDim) / dh);
+        dh = maxDim;
+      }
+    }
+
+    const out = document.createElement('canvas');
+    out.width = dw;
+    out.height = dh;
+    const ctx = out.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, dw, dh);
+    ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+    return out.toDataURL('image/jpeg', quality);
+  } catch {
+    return undefined;
+  }
+}
+
+async function fitQuestionImagesForStorage(questions: Question[]): Promise<Question[]> {
+  const MAX_TOTAL_IMAGE_CHARS = 680 * 1024; // Keep well inside Firestore's 1MB per-document cap
+  const totalChars = questions.reduce((acc, q) => acc + (q.image ? q.image.length : 0), 0);
+  if (totalChars <= MAX_TOTAL_IMAGE_CHARS) return questions;
+
+  const imageCount = questions.filter((q) => Boolean(q.image)).length;
+  const targetDim = imageCount > 12 ? 460 : 560;
+  const targetQuality = imageCount > 12 ? 0.62 : 0.7;
+
+  return Promise.all(
+    questions.map(async (q) => {
+      if (!q.image || !q.image.startsWith('data:image/')) return q;
+      const smaller = await compressDataUrlToJpeg(q.image, targetDim, targetQuality);
+      return { ...q, image: smaller };
+    })
+  );
+}
+
+export async function generateQuestionsFromFiles(
+  subject: Subject,
+  files: File[],
+  count: number,
+  customInstructions?: string,
+  difficulty?: string,
+  englishPercent?: number,
+  options?: SourceExtractionOptions
+): Promise<Question[]> {
   const parts: any[] = [];
+  const geminiFileNames: string[] = [];
+  const onProgress = options?.onProgress;
+
+  // Registries for faithfully mapping/cropping original document images back onto extracted questions
+  const docxImageMap: Record<string, string> = {};
+  const pageImageMap: Record<string, string> = {};
+  const pdfFileMap: Record<string, File> = {};
+  let docxImgCounter = 0;
+  let pageImgCounter = 0;
+  let pdfFileCounter = 0;
 
   for (const file of files) {
     const ext = file.name.split('.').pop()?.toLowerCase();
@@ -100,24 +381,72 @@ export async function generateQuestionsFromFiles(subject: Subject, files: File[]
       else if (ext === 'docx') mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
       else if (ext === 'xlsx') mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
       else if (['heic', 'heif'].includes(ext || '')) mimeType = 'image/heic';
+      else if (ext === 'txt') mimeType = 'text/plain';
     }
 
-    // Handle DOCX by extracting HTML (to include images)
+    // Handle DOCX: extract text/HTML AND preserve every embedded original image with stable DOC_IMG_k IDs
     if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
       try {
+        onProgress?.(`Đang đọc nội dung & trích xuất hình ảnh từ tệp Word "${file.name}"...`);
         const arrayBuffer = await file.arrayBuffer();
-        const result = await mammoth.convertToHtml({ arrayBuffer });
-        parts.push({ text: `Nội dung (HTML) từ tệp ${file.name}:\n${result.value}` });
+        const extractedDocImages: { id: string; dataUrl: string; base64: string; mimeType: string }[] = [];
+
+        const result = await mammoth.convertToHtml(
+          { arrayBuffer },
+          {
+            convertImage: mammoth.images.imgElement(async (image: any) => {
+              docxImgCounter++;
+              const imgId = `DOC_IMG_${docxImgCounter}`;
+              try {
+                const rawBase64 = await image.read('base64');
+                const rawMime = image.contentType || 'image/png';
+                const rawDataUrl = `data:${rawMime};base64,${rawBase64}`;
+                const compressedUrl = await compressDataUrlToJpeg(rawDataUrl, 760, 0.82);
+                docxImageMap[imgId] = compressedUrl;
+                const commaIdx = compressedUrl.indexOf(',');
+                extractedDocImages.push({
+                  id: imgId,
+                  dataUrl: compressedUrl,
+                  base64: commaIdx >= 0 ? compressedUrl.slice(commaIdx + 1) : rawBase64,
+                  mimeType: compressedUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+                });
+              } catch (imgErr) {
+                console.warn(`Could not extract embedded DOCX image ${imgId}:`, imgErr);
+              }
+              return { src: imgId, alt: imgId };
+            }),
+          }
+        );
+
+        // Replace <img> tags with explicit [[IMAGE_ID: DOC_IMG_k]] tokens so Gemini maps each figure precisely
+        const htmlWithImageTokens = result.value.replace(
+          /<img[^>]*\bsrc="(DOC_IMG_\d+)"[^>]*>/gi,
+          '\n[[IMAGE_ID: $1]]\n'
+        );
+
+        parts.push({ text: `Nội dung (HTML kèm thẻ hình ảnh) từ tệp Word ${file.name}:\n${htmlWithImageTokens}` });
+
+        // Also send extracted DOCX images as multimodal parts (up to 24 images) so Gemini can read diagrams/math inside them
+        for (const docImg of extractedDocImages.slice(0, 24)) {
+          parts.push({ text: `Hình ảnh gốc [[IMAGE_ID: ${docImg.id}]] trong tệp ${file.name}:` });
+          parts.push({
+            inlineData: {
+              data: docImg.base64,
+              mimeType: docImg.mimeType,
+            },
+          });
+        }
       } catch (err) {
         console.error(`Error extracting text from docx ${file.name}:`, err);
-        throw new Error(`Không thể đọc tệp Word: ${file.name}. Vui lòng chuyển sang định dạng PDF.`);
+        throw new Error(`Không thể đọc tệp Word: ${file.name}. Vui lòng chuyển sang định dạng PDF hoặc kiểm tra lại tệp.`);
       }
       continue;
     }
 
     // Handle XLSX by extracting text
-    if (mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || ext === 'xlsx') {
+    if (mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || ext === 'xlsx' || ext === 'xls') {
       try {
+        onProgress?.(`Đang đọc bảng tính "${file.name}"...`);
         const arrayBuffer = await file.arrayBuffer();
         const workbook = XLSX.read(arrayBuffer, { type: 'array' });
         let excelText = `Nội dung từ tệp Excel ${file.name}:\n`;
@@ -137,9 +466,13 @@ export async function generateQuestionsFromFiles(subject: Subject, files: File[]
     const isImage = mimeType?.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'].includes(ext || '');
 
     if (isImage) {
+      pageImgCounter++;
+      const pageImgId = `PAGE_IMG_${pageImgCounter}`;
       try {
-        // Compress and normalize the image to web-compatible JPEG before sending to Gemini API
+        onProgress?.(`Đang tối ưu hình ảnh "${file.name}"...`);
         const compressed = await compressAndConvertImage(file);
+        pageImageMap[pageImgId] = `data:${compressed.mimeType};base64,${compressed.data}`;
+        parts.push({ text: `=== ẢNH TÀI LIỆU ${pageImgId} (tên tệp: ${file.name}, tọa độ chuẩn hóa 0..1000) ===` });
         parts.push({
           inlineData: {
             data: compressed.data,
@@ -148,52 +481,81 @@ export async function generateQuestionsFromFiles(subject: Subject, files: File[]
         });
         continue;
       } catch (err) {
-        console.warn(`Error compressing/converting image ${file.name}, trying standard fallback:`, err);
-        
-        // If it's a standard web image and size is reasonable, we can try sending it directly without compression
-        const isStandardWebImage = ['jpg', 'jpeg', 'png', 'webp'].includes(ext || '') || 
-                                   ['image/jpeg', 'image/png', 'image/webp'].includes(mimeType);
-        
-        if (isStandardWebImage && file.size <= 5 * 1024 * 1024) {
+        console.warn(`Error compressing/converting image ${file.name}, trying fallback:`, err);
+        const resolvedImgMime = mimeType || (ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg');
+        if (file.size <= DIRECT_INLINE_THRESHOLD) {
           try {
             const base64 = await fileToBase64(file);
+            pageImageMap[pageImgId] = base64;
+            parts.push({ text: `=== ẢNH TÀI LIỆU ${pageImgId} (tên tệp: ${file.name}, tọa độ chuẩn hóa 0..1000) ===` });
             parts.push({
               inlineData: {
                 data: base64.split(',')[1],
-                mimeType: mimeType || 'image/jpeg'
+                mimeType: resolvedImgMime
               }
             });
-            continue; // Successfully handled, skip text-based fallback
+            continue;
           } catch (fallbackErr) {
             console.error("Fallback image reading failed:", fallbackErr);
           }
         }
-        
-        // If it's too large or not a standard web-safe image, throw a clear error
-        if (file.size > 5 * 1024 * 1024) {
-          throw new Error(`Hình ảnh "${file.name}" quá lớn (${(file.size / (1024 * 1024)).toFixed(1)}MB). Vui lòng giảm kích thước hình ảnh dưới 5MB hoặc dùng định dạng PDF.`);
-        } else {
-          throw new Error(`Không thể giải mã hoặc nén hình ảnh "${file.name}". Vui lòng thử lại với hình ảnh khác (JPEG, PNG) hoặc định dạng PDF.`);
-        }
+        // Large or non-canvas-decodable image: stream via chunked upload to Gemini Files API
+        const uploaded = await uploadLargeFileInChunks(file, resolvedImgMime, onProgress);
+        if (uploaded.fileName) geminiFileNames.push(uploaded.fileName);
+        parts.push({ text: `=== ẢNH TÀI LIỆU ${pageImgId} (tên tệp: ${file.name}, tọa độ chuẩn hóa 0..1000) ===` });
+        parts.push({
+          fileData: {
+            fileUri: uploaded.fileUri,
+            mimeType: uploaded.mimeType,
+          }
+        });
+        continue;
       }
     }
 
-    // Handle PDF with explicit size limit check
+    // Handle PDF of ANY size (inline for <= 8MB, automatic chunked upload -> Gemini Files API for > 8MB)
     if (mimeType === 'application/pdf' || ext === 'pdf') {
-      if (file.size > 8 * 1024 * 1024) {
-        throw new Error(`Tệp tài liệu PDF "${file.name}" quá lớn (${(file.size / (1024 * 1024)).toFixed(1)}MB). Vui lòng sử dụng tệp PDF nhỏ hơn 8MB.`);
+      pdfFileCounter++;
+      const pdfId = `PDF_FILE_${pdfFileCounter}`;
+      pdfFileMap[pdfId] = file;
+      parts.push({ text: `=== TÀI LIỆU PDF ${pdfId} (tên tệp: ${file.name}, số trang đánh từ 1, tọa độ hình ảnh chuẩn hóa 0..1000) ===` });
+
+      if (file.size <= DIRECT_INLINE_THRESHOLD) {
+        onProgress?.(`Đang chuẩn bị tài liệu PDF "${file.name}"...`);
+        const base64 = await fileToBase64(file);
+        parts.push({
+          inlineData: {
+            data: base64.split(',')[1],
+            mimeType: 'application/pdf'
+          }
+        });
+      } else {
+        const uploaded = await uploadLargeFileInChunks(file, 'application/pdf', onProgress);
+        if (uploaded.fileName) geminiFileNames.push(uploaded.fileName);
+        parts.push({
+          fileData: {
+            fileUri: uploaded.fileUri,
+            mimeType: uploaded.mimeType,
+          }
+        });
       }
-      const base64 = await fileToBase64(file);
+      continue;
+    }
+
+    // For large non-PDF files (> 8MB), stream via chunked upload -> Gemini Files API
+    if (file.size > DIRECT_INLINE_THRESHOLD) {
+      const uploaded = await uploadLargeFileInChunks(file, mimeType || 'text/plain', onProgress);
+      if (uploaded.fileName) geminiFileNames.push(uploaded.fileName);
       parts.push({
-        inlineData: {
-          data: base64.split(',')[1],
-          mimeType: 'application/pdf'
+        fileData: {
+          fileUri: uploaded.fileUri,
+          mimeType: uploaded.mimeType,
         }
       });
       continue;
     }
 
-    // For other text-based files, try to read as text
+    // For other smaller text-based files, read as text
     try {
       const text = await file.text();
       parts.push({ text: `Nội dung từ tệp ${file.name}:\n${text}` });
@@ -202,13 +564,25 @@ export async function generateQuestionsFromFiles(subject: Subject, files: File[]
     }
   }
 
+  onProgress?.('Đang phân tích tài liệu và tạo đề thi...');
+
   try {
     const response = await fetch('/api/gemini/generate-questions-from-parts', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ subject, parts, count, customInstructions, difficulty, englishPercent }),
+      body: JSON.stringify({
+        subject,
+        parts,
+        geminiFileNames,
+        count,
+        customInstructions,
+        difficulty,
+        englishPercent,
+        preserveSourceQuestions: Boolean(options?.preserveSourceQuestions),
+        useSourceQuestionCount: Boolean(options?.useSourceQuestionCount),
+      }),
     });
     
     if (!response.ok) {
@@ -216,7 +590,94 @@ export async function generateQuestionsFromFiles(subject: Subject, files: File[]
       throw new Error(errorData.error || "Không thể tạo câu hỏi từ tài liệu. Vui lòng thử lại.");
     }
     
-    return await response.json();
+    const rawQuestions: any[] = await response.json();
+    if (!Array.isArray(rawQuestions)) return [];
+
+    // Resolve original document images (DOCX embedded images, cropped image figures, cropped PDF page figures)
+    const needsPdfCropping = rawQuestions.some(
+      (q) =>
+        typeof q?.sourceImageId === 'string' &&
+        pdfFileMap[q.sourceImageId] &&
+        typeof q?.sourcePageNumber === 'number' &&
+        Array.isArray(q?.sourceImageBox) &&
+        q.sourceImageBox.length === 4
+    );
+
+    const pdfDocCache: Record<string, any> = {};
+    const pdfPageCanvasCache: Record<string, HTMLCanvasElement> = {};
+
+    if (needsPdfCropping) {
+      try {
+        onProgress?.('Đang trích xuất hình ảnh gốc từ các trang PDF...');
+        const pdfjs: any = await import('pdfjs-dist');
+        pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+        for (const q of rawQuestions) {
+          const pdfId = q?.sourceImageId;
+          const pageNum = q?.sourcePageNumber;
+          if (!pdfId || !pdfFileMap[pdfId] || typeof pageNum !== 'number' || !Array.isArray(q?.sourceImageBox)) {
+            continue;
+          }
+          const pageKey = `${pdfId}_${pageNum}`;
+          if (pdfPageCanvasCache[pageKey]) continue;
+
+          if (!pdfDocCache[pdfId]) {
+            const buf = await pdfFileMap[pdfId].arrayBuffer();
+            pdfDocCache[pdfId] = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
+          }
+          const pdfDoc = pdfDocCache[pdfId];
+          if (pageNum >= 1 && pageNum <= pdfDoc.numPages) {
+            const page = await pdfDoc.getPage(pageNum);
+            const viewport = page.getViewport({ scale: 2.0 });
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.ceil(viewport.width);
+            canvas.height = Math.ceil(viewport.height);
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({ canvasContext: ctx, viewport }).promise;
+              pdfPageCanvasCache[pageKey] = canvas;
+            }
+          }
+        }
+      } catch (pdfErr) {
+        console.warn('Could not render PDF pages for image cropping:', pdfErr);
+      }
+    }
+
+    const hydratedQuestions: Question[] = await Promise.all(
+      rawQuestions.map(async (q) => {
+        let resolvedImage: string | undefined = q.image;
+        const srcId = typeof q?.sourceImageId === 'string' ? q.sourceImageId.trim() : '';
+        const box =
+          Array.isArray(q?.sourceImageBox) && q.sourceImageBox.length === 4
+            ? (q.sourceImageBox as [number, number, number, number])
+            : undefined;
+
+        if (!resolvedImage && srcId) {
+          if (docxImageMap[srcId]) {
+            resolvedImage = docxImageMap[srcId];
+          } else if (pageImageMap[srcId] && box) {
+            resolvedImage = await cropDataUrlByBox(pageImageMap[srcId], box);
+          } else if (pdfFileMap[srcId] && typeof q.sourcePageNumber === 'number' && box) {
+            const pageKey = `${srcId}_${q.sourcePageNumber}`;
+            if (pdfPageCanvasCache[pageKey]) {
+              resolvedImage = await cropCanvasByBox(pdfPageCanvasCache[pageKey], box);
+            }
+          }
+        }
+
+        const { sourceImageId: _id, sourcePageNumber: _pg, sourceImageBox: _box, ...cleanQuestion } = q;
+        if (resolvedImage) {
+          cleanQuestion.image = resolvedImage;
+        }
+        return cleanQuestion as Question;
+      })
+    );
+
+    // Ensure all extracted images stay safely within Firestore document size limits
+    return await fitQuestionImagesForStorage(hydratedQuestions);
   } catch (error: any) {
     console.error("Error in generateQuestionsFromFiles:", error);
     throw new Error(error.message || "Không thể kết nối tới máy chủ.");

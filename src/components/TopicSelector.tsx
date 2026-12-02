@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, Send, Sparkles, ChevronRight, Home, Languages } from 'lucide-react';
-import { Subject, PREDEFINED_TOPICS, UserProfile, ClassRoom, DEFAULT_USER_SCHOOL_YEAR } from '../types';
+import { Subject, PREDEFINED_TOPICS, UserProfile, ClassRoom, DEFAULT_USER_SCHOOL_YEAR, isTrangNguyenSubject } from '../types';
 import { db } from '../firebase';
 import { doc, getDoc, collection, getDocs, query, where, onSnapshot } from 'firebase/firestore';
 import { getEffectiveCustomTopicsForStudent } from '../utils/classTopicsSync';
@@ -26,6 +26,7 @@ export default function TopicSelector({ subject, userProfile, selectedSchoolYear
   const [userResults, setUserResults] = useState<any[]>([]);
 
   const isEnglish = subject.startsWith('Tiếng Anh');
+  const isTrangNguyen = isTrangNguyenSubject(subject);
 
   const getEnglishTopics = (diff: string) => {
     switch (diff) {
@@ -112,7 +113,7 @@ export default function TopicSelector({ subject, userProfile, selectedSchoolYear
   const handleStart = () => {
     const topic = selectedTopic || customTopic;
     if (topic) {
-      onStartQuiz(topic, questionCount, difficulty, isEnglish ? 100 : englishPercent);
+      onStartQuiz(topic, questionCount, difficulty, isEnglish ? 100 : isTrangNguyen ? 0 : englishPercent);
     }
   };
 
@@ -302,7 +303,7 @@ export default function TopicSelector({ subject, userProfile, selectedSchoolYear
           </section>
 
           {/* English Questions Percentage Selector (0% to 100%) - CHỈ HIỂN THỊ VỚI MÔN TOÁN & TIẾNG VIỆT */}
-          {!isEnglish && (
+          {!isEnglish && !isTrangNguyen && (
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'url';
 import admin from 'firebase-admin';
 import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'fs';
+import os from 'os';
+import crypto from 'crypto';
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from 'dotenv';
 
@@ -135,15 +137,16 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
   else if (normSubject.includes("9") || normSubject.includes("lớp 9")) grade = 9;
 
   // Parse Subject Domain
+  const isTrangNguyen = normSubject.includes("trạng nguyên");
   let domain = "toán";
-  if (normSubject.includes("văn") || normSubject.includes("việt") || normSubject.includes("liter")) {
+  if (isTrangNguyen || normSubject.includes("văn") || normSubject.includes("việt") || normSubject.includes("liter")) {
     domain = "văn";
   } else if (normSubject.includes("anh") || normSubject.includes("english") || normSubject.includes("tiếng anh")) {
     domain = "anh";
   }
 
-  // Handle English percentage mixing if requested for non-English subjects
-  if (englishPercent && englishPercent > 0 && domain !== 'anh') {
+  // Handle English percentage mixing if requested for non-English subjects (never mix English into Trạng Nguyên Tiếng Việt)
+  if (!isTrangNguyen && englishPercent && englishPercent > 0 && domain !== 'anh') {
     const englishCount = Math.max(1, Math.round(count * (englishPercent / 100)));
     const primaryCount = Math.max(0, count - englishCount);
     const engQuestions = generateLocalQuestions(`Tiếng Anh Lớp ${grade}`, topic, englishCount, difficulty);
@@ -499,7 +502,30 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
           difficulty: "Easy"
         }
       ];
-      pool.push(...tv1Pool);
+      const tn1Pool = isTrangNguyen ? [
+        {
+          question: "Giải câu đố sau: 'Con gì có cánh mà lại biết bơi, ngày xuống ao chơi, đêm về đẻ trứng?'",
+          options: { A: "Con vịt", B: "Con mèo", C: "Con trâu", D: "Con thỏ" },
+          correctAnswer: "A",
+          explanation: "Con vịt có cánh, biết bơi dưới ao và đẻ trứng.",
+          difficulty: "Easy"
+        },
+        {
+          question: "Điền 'c' hoặc 'k' vào chỗ trống cho đúng chính tả: '___iến trúc', '___on mèo'.",
+          options: { A: "k - c", B: "c - k", C: "k - k", D: "c - c" },
+          correctAnswer: "A",
+          explanation: "Quy tắc chính tả: 'k' đứng trước i, e, ê ('kiến trúc'); 'c' đứng trước các nguyên âm còn lại ('con mèo').",
+          difficulty: "Medium"
+        },
+        {
+          question: "Sắp xếp các tiếng sau thành câu hoàn chỉnh: 'em / đi / học / chăm / chỉ'",
+          options: { A: "Em đi học chăm chỉ.", B: "Chăm chỉ em học đi.", C: "Học đi em chăm chỉ.", D: "Đi học chăm em chỉ." },
+          correctAnswer: "A",
+          explanation: "Câu hoàn chỉnh đúng nghĩa là: 'Em đi học chăm chỉ.'",
+          difficulty: "Medium"
+        }
+      ] : [];
+      pool.push(...tn1Pool, ...tv1Pool);
     } else if (grade === 2) {
       // Grade 2 Vietnamese
       const tv2Pool = [
@@ -525,7 +551,30 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
           difficulty: "Easy"
         }
       ];
-      pool.push(...tv2Pool);
+      const tn2Pool = isTrangNguyen ? [
+        {
+          question: "Điền từ còn thiếu vào câu tục ngữ sau: 'Có công mài sắt, có ngày nên ...'",
+          options: { A: "kim", B: "dao", C: "kéo", D: "búa" },
+          correctAnswer: "A",
+          explanation: "Câu tục ngữ hoàn chỉnh là 'Có công mài sắt, có ngày nên kim', khuyên chúng ta kiên trì, bền bỉ sẽ thành công.",
+          difficulty: "Easy"
+        },
+        {
+          question: "Giải câu đố dân gian: 'Cây gì lá nhỏ quả chua, nấu canh cá diếc rất vừa miệng ăn?'",
+          options: { A: "Cây khế", B: "Cây chuối", C: "Cây dừa", D: "Cây phượng" },
+          correctAnswer: "A",
+          explanation: "Cây khế có lá nhỏ, quả khế chua thường dùng nấu canh cá rất ngon.",
+          difficulty: "Medium"
+        },
+        {
+          question: "Dòng nào dưới đây chỉ gồm các từ viết ĐÚNG chính tả?",
+          options: { A: "Sáng suốt, chung sức, tre trúc", B: "Xáng suốt, trung sức, che trúc", C: "Sáng xuốt, chung xức, tre trúc", D: "Xáng xuốt, chung sức, che trúc" },
+          correctAnswer: "A",
+          explanation: "Các từ 'sáng suốt', 'chung sức', 'tre trúc' đều viết đúng chính tả tiếng Việt.",
+          difficulty: "Hard"
+        }
+      ] : [];
+      pool.push(...tn2Pool, ...tv2Pool);
     } else if (grade === 3) {
       // Grade 3 Vietnamese
       const tv3Pool = [
@@ -544,7 +593,30 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
           difficulty: "Easy"
         }
       ];
-      pool.push(...tv3Pool);
+      const tn3Pool = isTrangNguyen ? [
+        {
+          question: "Điền tiếng còn thiếu vào câu ca dao: 'Công cha như núi Thái Sơn / Nghĩa mẹ như nước trong ... chảy ra.'",
+          options: { A: "nguồn", B: "sông", C: "biển", D: "suối" },
+          correctAnswer: "A",
+          explanation: "Câu ca dao quen thuộc: 'Công cha như núi Thái Sơn / Nghĩa mẹ như nước trong nguồn chảy ra.'",
+          difficulty: "Easy"
+        },
+        {
+          question: "Giải câu đố chữ: 'Để nguyên thì gọi tên hoa, bỏ dấu sắc hóa tên loài chim bay?' (Là chữ gì?)",
+          options: { A: "Cúc - Cuc", B: "Cúc - Cú", C: "Sáo - Sao", D: "Cò - Có" },
+          correctAnswer: "C",
+          explanation: "'Sáo' là loài chim biết hót, bỏ dấu sắc thành 'sao' (ngôi sao). Lưu ý câu đố biến thanh điệu là dạng bài kinh điển của Trạng Nguyên Tiếng Việt.",
+          difficulty: "Hard"
+        },
+        {
+          question: "Thành ngữ nào sau đây nói về tinh thần đoàn kết, yêu thương đùm bọc lẫn nhau?",
+          options: { A: "Lá lành đùm lá rách", B: "Nước đổ đầu vịt", C: "Ếch ngồi đáy giếng", D: "Đứng núi này trông núi nọ" },
+          correctAnswer: "A",
+          explanation: "'Lá lành đùm lá rách' khuyên con người biết yêu thương, giúp đỡ người gặp khó khăn.",
+          difficulty: "Medium"
+        }
+      ] : [];
+      pool.push(...tn3Pool, ...tv3Pool);
     } else if (grade === 4) {
       // Grade 4 Vietnamese
       const tv4Pool = [
@@ -563,7 +635,30 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
           difficulty: "Easy"
         }
       ];
-      pool.push(...tv4Pool);
+      const tn4Pool = isTrangNguyen ? [
+        {
+          question: "Dòng nào dưới đây chỉ gồm các TỪ LÁY?",
+          options: { A: "Lung linh, rì rào, lấp lánh", B: "Mặt mũi, quần áo, bàn ghế", C: "Tươi tốt, cây cối, học hành", D: "Xinh đẹp, chăm chỉ, đường phố" },
+          correctAnswer: "A",
+          explanation: "'Lung linh', 'rì rào', 'lấp lánh' đều có sự hòa phối âm thanh giữa các tiếng tạo thành từ láy.",
+          difficulty: "Medium"
+        },
+        {
+          question: "Câu tục ngữ 'Đói cho sạch, rách cho thơm' khuyên chúng ta đức tính cao đẹp nào?",
+          options: { A: "Lòng tự trọng, giữ gìn phẩm chất trong sạch", B: "Tính tiết kiệm tiền bạc", C: "Sự nhanh nhẹn, hoạt bát", D: "Tinh thần dũng cảm chiến đấu" },
+          correctAnswer: "A",
+          explanation: "Câu tục ngữ khuyên dù cuộc sống nghèo khó, thiếu thốn vẫn phải giữ gìn nhân phẩm, lòng tự trọng trong sạch.",
+          difficulty: "Medium"
+        },
+        {
+          question: "Bộ phận trạng ngữ trong câu: 'Mùa xuân, trăm hoa đua nở rực rỡ khắp khu vườn.' là:",
+          options: { A: "Mùa xuân", B: "trăm hoa", C: "đua nở rực rỡ", D: "khắp khu vườn" },
+          correctAnswer: "A",
+          explanation: "'Mùa xuân' là trạng ngữ chỉ thời gian đứng ở đầu câu, ngăn cách với nòng cốt câu bằng dấu phẩy.",
+          difficulty: "Easy"
+        }
+      ] : [];
+      pool.push(...tn4Pool, ...tv4Pool);
     } else if (grade === 5) {
       // Grade 5 Vietnamese
       const tv5Pool = [
@@ -582,7 +677,30 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
           difficulty: "Easy"
         }
       ];
-      pool.push(...tv5Pool);
+      const tn5Pool = isTrangNguyen ? [
+        {
+          question: "Từ 'đường' trong hai cụm từ 'bát chè nhiều đường' và 'con đường đến trường' có mối quan hệ gì?",
+          options: { A: "Từ đồng âm", B: "Từ nhiều nghĩa", C: "Từ đồng nghĩa", D: "Từ trái nghĩa" },
+          correctAnswer: "A",
+          explanation: "Hai từ 'đường' phát âm giống hệt nhau nhưng nghĩa hoàn toàn khác nhau, không liên quan đến nhau nên là từ đồng âm.",
+          difficulty: "Medium"
+        },
+        {
+          question: "Trong câu 'Mũi thuyền rẽ sóng lướt nhanh trên sông', từ 'mũi' được dùng theo nghĩa nào?",
+          options: { A: "Nghĩa chuyển", B: "Nghĩa gốc", C: "Từ đồng âm", D: "Từ trái nghĩa" },
+          correctAnswer: "A",
+          explanation: "Nghĩa gốc của 'mũi' là bộ phận trên khuôn mặt; 'mũi thuyền' chỉ phần nhô ra phía trước của con thuyền nên là nghĩa chuyển.",
+          difficulty: "Medium"
+        },
+        {
+          question: "Điền từ thích hợp hoàn thành câu thành ngữ: 'Uống nước nhớ ...'",
+          options: { A: "nguồn", B: "suối", C: "sông", D: "mưa" },
+          correctAnswer: "A",
+          explanation: "Thành ngữ 'Uống nước nhớ nguồn' thể hiện truyền thống biết ơn những người đã tạo dựng thành quả cho ta hưởng thụ.",
+          difficulty: "Easy"
+        }
+      ] : [];
+      pool.push(...tn5Pool, ...tv5Pool);
     } else {
       // Grade 9 Literature (Ngữ văn 9)
       const lit9Pool = [
@@ -1099,9 +1217,139 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // Increase payload limit to handle base64 images/files
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  // Remove low payload limits and support large file uploads
+  app.use(express.json({ limit: '500mb' }));
+  app.use(express.urlencoded({ limit: '500mb', extended: true }));
+
+  // Chunked binary file upload storage (streams large files of any size to temp disk -> Gemini Files API)
+  const UPLOAD_TEMP_DIR = path.join(os.tmpdir(), 'edugen_chunked_uploads');
+  const activeUploads = new Map<string, { filePath: string; fileName: string; mimeType: string; createdAt: number }>();
+  const SAFE_UPLOAD_ID_REGEX = /^[a-f0-9-]{8,64}$/i;
+
+  const ensureUploadDir = async () => {
+    await fs.promises.mkdir(UPLOAD_TEMP_DIR, { recursive: true });
+  };
+
+  const cleanupStaleUploads = async () => {
+    const now = Date.now();
+    for (const [id, info] of activeUploads.entries()) {
+      if (now - info.createdAt > 30 * 60 * 1000) {
+        activeUploads.delete(id);
+        fs.promises.unlink(info.filePath).catch(() => {});
+      }
+    }
+  };
+
+  app.post('/api/uploads/init', async (req, res) => {
+    try {
+      await cleanupStaleUploads();
+      await ensureUploadDir();
+      const rawName = typeof req.body?.fileName === 'string' ? req.body.fileName : 'document';
+      const mimeType = typeof req.body?.mimeType === 'string' && req.body.mimeType.trim()
+        ? req.body.mimeType.trim()
+        : 'application/octet-stream';
+      const uploadId = crypto.randomUUID();
+      const safeExt = path.extname(rawName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+      const filePath = path.join(UPLOAD_TEMP_DIR, `${uploadId}${safeExt}`);
+      await fs.promises.writeFile(filePath, Buffer.alloc(0));
+      activeUploads.set(uploadId, {
+        filePath,
+        fileName: rawName.slice(0, 200),
+        mimeType,
+        createdAt: Date.now(),
+      });
+      res.json({ uploadId });
+    } catch (error: any) {
+      console.error('[ChunkUpload] init error:', error);
+      res.status(500).json({ error: 'Không thể khởi tạo phiên tải tệp lên.' });
+    }
+  });
+
+  app.post(
+    '/api/uploads/chunk',
+    express.raw({ type: 'application/octet-stream', limit: '25mb' }),
+    async (req, res) => {
+      try {
+        const uploadId = String(req.headers['x-upload-id'] || '');
+        if (!SAFE_UPLOAD_ID_REGEX.test(uploadId)) {
+          return res.status(400).json({ error: 'Mã phiên tải lên không hợp lệ.' });
+        }
+        const record = activeUploads.get(uploadId);
+        if (!record) {
+          return res.status(404).json({ error: 'Phiên tải tệp không tồn tại hoặc đã hết hạn.' });
+        }
+        const chunkBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+        await fs.promises.appendFile(record.filePath, chunkBuffer);
+        record.createdAt = Date.now();
+        res.json({ ok: true, receivedBytes: chunkBuffer.length });
+      } catch (error: any) {
+        console.error('[ChunkUpload] chunk error:', error);
+        res.status(500).json({ error: 'Lỗi khi truyền phần dữ liệu tệp lên máy chủ.' });
+      }
+    }
+  );
+
+  app.post('/api/uploads/complete', async (req, res) => {
+    const uploadId = String(req.body?.uploadId || '');
+    if (!SAFE_UPLOAD_ID_REGEX.test(uploadId)) {
+      return res.status(400).json({ error: 'Mã phiên tải lên không hợp lệ.' });
+    }
+    const record = activeUploads.get(uploadId);
+    if (!record) {
+      return res.status(404).json({ error: 'Không tìm thấy tệp tạm để hoàn tất tải lên.' });
+    }
+
+    try {
+      const ai = getAI();
+      const uploaded = await ai.files.upload({
+        file: record.filePath,
+        config: {
+          mimeType: record.mimeType,
+          displayName: record.fileName,
+        },
+      });
+
+      let fileInfo = uploaded;
+      let attempts = 0;
+      while (fileInfo.state === 'PROCESSING' && attempts < 45 && fileInfo.name) {
+        await new Promise((r) => setTimeout(r, 2000));
+        fileInfo = await ai.files.get({ name: fileInfo.name });
+        attempts++;
+      }
+
+      if (fileInfo.state === 'FAILED') {
+        throw new Error('Máy chủ AI không thể giải mã tệp tài liệu này. Vui lòng kiểm tra lại định dạng tệp.');
+      }
+
+      if (!fileInfo.uri) {
+        throw new Error('Không nhận được đường dẫn tệp từ máy chủ AI.');
+      }
+
+      res.json({
+        fileUri: fileInfo.uri,
+        fileName: fileInfo.name,
+        mimeType: fileInfo.mimeType || record.mimeType,
+      });
+    } catch (error: any) {
+      console.error('[ChunkUpload] complete error:', error);
+      res.status(500).json({ error: error?.message || 'Lỗi khi xử lý tệp tải lên trên máy chủ AI.' });
+    } finally {
+      activeUploads.delete(uploadId);
+      fs.promises.unlink(record.filePath).catch(() => {});
+    }
+  });
+
+  app.delete('/api/uploads/:uploadId', async (req, res) => {
+    const uploadId = String(req.params.uploadId || '');
+    if (SAFE_UPLOAD_ID_REGEX.test(uploadId)) {
+      const record = activeUploads.get(uploadId);
+      if (record) {
+        activeUploads.delete(uploadId);
+        await fs.promises.unlink(record.filePath).catch(() => {});
+      }
+    }
+    res.json({ ok: true });
+  });
 
   // API Route to bulk create users
   app.post('/api/admin/bulk-create-users', async (req, res) => {
@@ -1242,7 +1490,9 @@ async function startServer() {
     difficulty,
     content,
     hasParts,
-    englishPercent
+    englishPercent,
+    preserveSourceQuestions,
+    useSourceQuestionCount
   }: {
     subject: string;
     topic?: string;
@@ -1252,17 +1502,37 @@ async function startServer() {
     content?: string;
     hasParts?: boolean;
     englishPercent?: number;
+    preserveSourceQuestions?: boolean;
+    useSourceQuestionCount?: boolean;
   }) {
     const gradeMatch = subject.match(/\d+/);
     const grade = gradeMatch ? parseInt(gradeMatch[0], 10) : 9;
 
+    const isTrangNguyenSubject = subject.toLowerCase().includes("trạng nguyên");
     let coreSubject = "Toán";
-    if (subject.toLowerCase().includes("tiếng việt")) {
+    if (isTrangNguyenSubject) {
+      coreSubject = "Trạng Nguyên Tiếng Việt";
+    } else if (subject.toLowerCase().includes("tiếng việt")) {
       coreSubject = "Tiếng Việt";
     } else if (subject.toLowerCase().includes("ngữ văn")) {
       coreSubject = "Ngữ văn";
     } else if (subject.toLowerCase().includes("tiếng anh") || subject.toLowerCase().includes("english")) {
       coreSubject = "Tiếng Anh";
+    }
+
+    let trangNguyenRequirements = "";
+    if (isTrangNguyenSubject) {
+      trangNguyenRequirements = `
+- ĐẶC THÙ CUỘC THI TRẠNG NGUYÊN TIẾNG VIỆT TIỂU HỌC (LỚP ${grade}):
+  + Bạn đang biên soạn đề ôn thi chuẩn theo cấu trúc và phong cách của sân chơi **Trạng Nguyên Tiếng Việt** dành cho học sinh Lớp ${grade}.
+  + 100% câu hỏi và đáp án phải viết hoàn toàn bằng **Tiếng Việt chuẩn mực**, giàu bản sắc văn hóa dân gian và văn học thiếu nhi Việt Nam (tuyệt đối không chèn tiếng Anh).
+  + Khai thác đa dạng các dạng bài đặc trưng của kỳ thi Trạng Nguyên Tiếng Việt phù hợp Lớp ${grade}:
+    * Điền tiếng/từ còn thiếu vào câu ca dao, tục ngữ, thành ngữ hoặc đoạn thơ quen thuộc.
+    * Câu đố dân gian, đố vui về con vật, cây cối, đồ vật, hiện tượng tự nhiên hoặc đố chữ (thêm/bớt dấu thanh, đổi âm đầu).
+    * Chính tả phân biệt các cặp âm đầu/vần/dấu thanh dễ nhầm (c/k, g/gh, ng/ngh, ch/tr, s/x, r/d/gi, l/n, hỏi/ngã).
+    * Luyện từ và câu đúng chương trình GDPT 2018 Lớp ${grade} (cấu tạo tiếng, từ loại, từ ghép/từ láy, từ đồng nghĩa/trái nghĩa/đồng âm/nhiều nghĩa, kiểu câu, thành phần câu, biện pháp tu từ so sánh/nhân hóa/điệp ngữ).
+    * Đọc hiểu đoạn văn/bài thơ ngắn và cảm thụ chi tiết nghệ thuật, ý nghĩa nhân văn.
+  + Lời giải thích (explanation) ngắn gọn, rõ ràng, giải thích ý nghĩa câu ca dao/tục ngữ hoặc quy tắc tiếng Việt để học sinh tiểu học dễ hiểu và ghi nhớ lâu.`;
     }
 
     let englishRequirements = "";
@@ -1404,7 +1674,7 @@ Hãy bám sát nội dung tài liệu trên để thiết kế các câu hỏi p
     }
 
     let englishPercentRequirement = "";
-    if (coreSubject !== "Tiếng Anh") {
+    if (coreSubject !== "Tiếng Anh" && !isTrangNguyenSubject) {
       if (englishPercent !== undefined && englishPercent > 0) {
         const englishQCount = Math.max(1, Math.round(count * (englishPercent / 100)));
         const vietQCount = Math.max(0, count - englishQCount);
@@ -1423,28 +1693,95 @@ Hãy bám sát nội dung tài liệu trên để thiết kế các câu hỏi p
 
     const quizLanguageDesc = coreSubject === 'Tiếng Anh'
       ? 'môn Tiếng Anh'
-      : englishPercent === 100
-        ? 'bằng Tiếng Anh'
-        : englishPercent && englishPercent > 0
-          ? `song ngữ với tỉ lệ ${englishPercent}% Tiếng Anh`
-          : 'hoàn toàn bằng Tiếng Việt (0% Tiếng Anh)';
+      : isTrangNguyenSubject
+        ? 'ôn thi Trạng Nguyên Tiếng Việt (100% Tiếng Việt chuẩn mực)'
+        : englishPercent === 100
+          ? 'bằng Tiếng Anh'
+          : englishPercent && englishPercent > 0
+            ? `song ngữ với tỉ lệ ${englishPercent}% Tiếng Anh`
+            : 'hoàn toàn bằng Tiếng Việt (0% Tiếng Anh)';
+
+    const isSourceMode = Boolean(content || hasParts);
+    const effectivePreserve = Boolean(isSourceMode && preserveSourceQuestions);
+    const effectiveUseSourceCount = Boolean(isSourceMode && useSourceQuestionCount);
+
+    let sourceExtractionDirectives = "";
+    if (effectivePreserve || effectiveUseSourceCount) {
+      const rules: string[] = [];
+      if (effectivePreserve) {
+        rules.push(
+          `+ GIỮ NGUYÊN CÂU HỎI, CẤU TRÚC VÀ HÌNH ẢNH TRONG TÀI LIỆU GỬI LÊN (BẮT BUỘC TUYỆT ĐỐI):
+    * QUÉT TOÀN BỘ 100% TÀI LIỆU — KHÔNG BỎ SÓT BẤT KỲ PHẦN NÀO HAY DẠNG BÀI NÀO:
+      - Phải đọc TẤT CẢ các trang, TẤT CẢ các bảng biểu, TẤT CẢ các phần từ đầu đến cuối tài liệu (cả Phần I Trắc nghiệm lẫn Phần II Tự luận, Phần III, Bài 1, Bài 2, Bài 3, Câu 1..Câu 50, các ý nhỏ a, b, c nếu là câu hỏi độc lập).
+      - TUYỆT ĐỐI KHÔNG chỉ lấy 4-5 câu trắc nghiệm đầu tiên rồi dừng lại!
+      - Trích xuất ĐẦY ĐỦ MỌI dạng câu hỏi trong tài liệu: Trắc nghiệm A/B/C/D, Đúng/Sai, điền số/điền từ/điền dấu vào chỗ trống, nối cột, sắp xếp câu/từ, đặt tính rồi tính, tìm x, tính giá trị biểu thức, đọc hiểu trả lời câu hỏi, giải toán có lời văn.
+    * GIỮ NGUYÊN VĂN NỘI DUNG: Trích xuất nguyên văn nội dung từng câu hỏi có sẵn trong tài liệu/PDF/Word/ảnh tải lên (giữ nguyên câu chữ, số liệu, dữ kiện, đoạn văn đọc hiểu, bài thơ, bảng biểu, câu điền khuyết, yêu cầu đề bài; KHÔNG tự ý sửa đề, KHÔNG đổi số, KHÔNG viết lại thành câu hỏi khác).
+    * GIỮ NGUYÊN CẤU TRÚC & THỨ TỰ BÀI GỐC:
+      - Giữ đúng 100% thứ tự các phần/mục và thứ tự câu hỏi từ câu đầu tiên đến câu cuối cùng trong tài liệu gốc (không đảo thứ tự, không gộp nhiều câu thành 1).
+      - Nếu tài liệu có chia phần/mục (ví dụ: "Phần I. Trắc nghiệm", "I. ĐỌC HIỂU", "Phần II. Tự luận", "Bài 1: ..."), ghi đúng tên phần/mục đó vào trường "sectionTitle" của các câu hỏi thuộc phần đó.
+      - Nếu câu hỏi gắn với một bài đọc hiểu, đoạn văn hoặc khổ thơ chung, giữ nguyên đoạn văn/khổ thơ và ngắt dòng tự nhiên (dùng \\n) trong phần "question" để học sinh đọc đầy đủ đúng như tài liệu gốc.
+      - Nếu câu hỏi gốc đã có các phương án A, B, C, D (hoặc Đúng/Sai A, B): GIỮ NGUYÊN VĂN nội dung và ĐÚNG THỨ TỰ phương án như tài liệu gốc (chỉ bỏ tiền tố "A.", "B.", "C.", "D." lặp lại ở đầu phương án). Nếu là câu Đúng/Sai chỉ có 2 phương án thì chỉ điền A, B và để trống C, D.
+      - Nếu một câu/bài trong tài liệu gốc là câu tự luận, đặt tính, tính toán, điền khuyết, nối, hoặc trả lời ngắn chưa có 4 lựa chọn A, B, C, D thì BẮT BUỘC VẪN PHẢI TRÍCH XUẤT nguyên văn đề bài gốc đó và tạo thêm 4 phương án trắc nghiệm A, B, C, D hợp lý (có đúng 1 đáp án đúng chính xác) tương ứng để học sinh làm bài trực tuyến được.
+      - Xác định chính xác đáp án đúng ("A", "B", "C" hoặc "D"): nếu tài liệu đã đánh dấu sẵn đáp án (in đậm, gạch chân, khoanh tròn, tô màu hoặc có bảng đáp án ở cuối), phải lấy ĐÚNG đáp án đó; nếu chưa có đáp án sẵn thì tự giải chính xác và viết phần "explanation" THẬT NGẮN GỌN (1 câu ngắn) để tiết kiệm dung lượng trả về cho toàn bộ đề thi.
+      - Giữ nguyên ngôn ngữ gốc của từng câu hỏi trong tài liệu (không tự dịch sang ngôn ngữ khác trừ khi giáo viên yêu cầu thêm).
+    * GIỮ NGUYÊN HÌNH ẢNH GỐC CỦA BÀI (CỰC KỲ QUAN TRỌNG):
+      - Đối với tài liệu Word (.docx) có chèn thẻ định danh hình ảnh dạng [[IMAGE_ID: DOC_IMG_1]], [[IMAGE_ID: DOC_IMG_2]], ...: nếu câu hỏi nào có gắn hình ảnh/biểu đồ/hình vẽ minh họa gốc thì BẮT BUỘC ghi đúng mã định danh đó vào trường "sourceImageId" (ví dụ: "DOC_IMG_1") và xóa thẻ [[IMAGE_ID: ...]] khỏi nội dung văn bản "question".
+      - Đối với tệp ẢNH (có nhãn "=== ẢNH TÀI LIỆU PAGE_IMG_1 ===", "PAGE_IMG_2", ...): nếu câu hỏi nào có hình vẽ, sơ đồ, hình học, tranh minh họa, biểu đồ đi kèm ngay trong ảnh gốc, BẮT BUỘC ghi "sourceImageId" là mã ảnh đó (ví dụ: "PAGE_IMG_1") VÀ ghi tọa độ khung chữ nhật bao sát CHỈ RIÊNG phần hình ảnh minh họa của câu hỏi đó vào trường "sourceImageBox": [ymin, xmin, ymax, xmax] (4 số nguyên từ 0 đến 1000; không bao gồm toàn trang hay phần chữ đề bài nếu không nằm trong hình vẽ).
+      - Đối với tệp PDF (có nhãn "=== TÀI LIỆU PDF PDF_FILE_1 ===", ...): nếu câu hỏi nào ở trang thứ P (đánh số trang từ 1) có hình vẽ, hình học, tranh minh họa hoặc biểu đồ đi kèm, BẮT BUỘC ghi "sourceImageId" là mã tệp PDF đó (ví dụ: "PDF_FILE_1"), "sourcePageNumber": P, VÀ "sourceImageBox": [ymin, xmin, ymax, xmax] (4 số nguyên chuẩn hóa 0..1000 trên trang P bao sát CHỈ RIÊNG hình vẽ/ảnh minh họa của câu hỏi đó).
+      - Nếu câu hỏi chỉ có văn bản thuần túy không có hình ảnh minh họa gốc trong tài liệu thì để "sourceImageId": "" và không trả về "sourceImageBox".`
+        );
+      }
+      if (effectiveUseSourceCount) {
+        rules.push(
+          `+ GIỮ NGUYÊN ĐẦY ĐỦ 100% SỐ LƯỢNG CÂU HỎI TRONG TÀI LIỆU (BẮT BUỘC TUYỆT ĐỐI):
+    * BỎ QUA mọi con số giới hạn số lượng câu mặc định.
+    * Đếm chính xác và trích xuất ĐẦY ĐỦ 100% TOÀN BỘ số lượng câu hỏi và bài tập hiện có trong tài liệu tải lên từ câu đầu tiên đến câu cuối cùng trên TẤT CẢ các trang, TẤT CẢ các phần (cả trắc nghiệm lẫn tự luận/điền khuyết/bài tập) — dù tài liệu có 8, 10, 15, 20, 25, 30 hay 50 câu.
+    * TUYỆT ĐỐI KHÔNG dừng sớm ở 4 câu hay ở hết Phần I; KHÔNG bỏ sót bất kỳ câu hỏi/bài tập nào trong tài liệu và KHÔNG bịa thêm câu hỏi ngoài tài liệu.`
+        );
+      } else if (effectivePreserve) {
+        rules.push(
+          `+ SỐ LƯỢNG CÂU HỎI: Lấy đúng ${count} câu hỏi nguyên văn từ tài liệu theo đúng thứ tự từ đầu tài liệu (nếu tài liệu có ít hơn ${count} câu thì giữ nguyên toàn bộ các câu trong tài liệu, không bịa thêm nếu không cần thiết).`
+        );
+      }
+      sourceExtractionDirectives = `
+=== YÊU CẦU ƯU TIÊN CAO NHẤT KHI XỬ LÝ TÀI LIỆU GỬI LÊN ===
+${rules.join('\n')}
+=========================================================`;
+    }
+
+    const quantityPhrase = effectiveUseSourceCount
+      ? `đúng toàn bộ số lượng câu hỏi có trong tài liệu gửi lên`
+      : `đúng ${count} câu hỏi trắc nghiệm`;
+
+    const openingInstruction = effectivePreserve
+      ? `Hãy trích xuất và tái tạo ${quantityPhrase} từ tài liệu đính kèm/văn bản nguồn cho môn ${subject}, TUYỆT ĐỐI giữ nguyên số lượng, cấu trúc phần/mục, nội dung câu hỏi, đáp án và liên kết hình ảnh gốc trong tài liệu.`
+      : `Hãy tạo ${quantityPhrase} ${quizLanguageDesc} sinh động, hấp dẫn, ${targetAudience} về môn ${subject}.`;
+
+    const effectiveDifficultyRequirement = effectivePreserve
+      ? `Phân loại mức độ khó phù hợp ("Easy", "Medium", hoặc "Hard") vào trường "difficulty" cho từng câu hỏi trích xuất từ tài liệu.`
+      : difficultyRequirement;
 
     const prompt = `${persona}
-Hãy tạo đúng ${count} câu hỏi trắc nghiệm ${quizLanguageDesc} sinh động, hấp dẫn, ${targetAudience} về môn ${subject}.
+${openingInstruction}
+${sourceExtractionDirectives}
 
 QUY TẮC SƯ PHẠM VÀ KIẾN THỨC KHỐI LỚP:
 ${gradePedagogy}
-${englishRequirements}
-${englishPercentRequirement}
+${trangNguyenRequirements}
+${effectivePreserve ? '' : englishRequirements}
+${effectivePreserve ? '' : englishPercentRequirement}
 
 YÊU CẦU ĐỐI VỚI CHỦ ĐỀ BÀI HỌC:
 - ${mainContext}
-- Toàn bộ ${count} câu hỏi được tạo ra PHẢI liên quan trực tiếp đến kiến thức của bài học/chủ đề trên thuộc môn ${coreSubject} Lớp ${grade}.
-- Tuyệt đối không được tạo ra câu hỏi về các bài học khác, chủ đề khác hoặc lớp khác.
-${curriculumScope}
-${difficultyRequirement}
+${effectivePreserve
+  ? `- Ưu tiên tuyệt đối trung thực 100% với số lượng câu, cấu trúc bài, văn bản và hình ảnh trong tài liệu nguồn.`
+  : `- Toàn bộ ${effectiveUseSourceCount ? 'các câu hỏi' : `${count} câu hỏi`} được tạo ra PHẢI liên quan trực tiếp đến kiến thức của bài học/chủ đề trên thuộc môn ${coreSubject} Lớp ${grade}.\n- Tuyệt đối không được tạo ra câu hỏi về các bài học khác, chủ đề khác hoặc lớp khác.`}
+${effectivePreserve ? '' : curriculumScope}
+${effectiveDifficultyRequirement}
 ${customInstructions ? `Yêu cầu bổ sung từ giáo viên: "${customInstructions}"` : ''}
-Mỗi câu hỏi phải có 4 đáp án (A, B, C, D), 1 đáp án đúng và lời giải thích ngắn gọn, dễ hiểu và chặt chẽ.
+${effectivePreserve
+  ? `Mỗi câu hỏi giữ nguyên các đáp án gốc (thường là A, B, C, D hoặc A, B nếu là câu Đúng/Sai), xác định 1 đáp án đúng và viết lời giải thích ngắn gọn, rõ ràng.`
+  : `Mỗi câu hỏi phải có 4 đáp án (A, B, C, D), 1 đáp án đúng và lời giải thích ngắn gọn, dễ hiểu và chặt chẽ.`}
 
 QUAN TRỌNG: 
 - Sử dụng LaTeX cho TẤT CẢ các công thức toán học, ký hiệu toán học, phương trình, và ký hiệu hình học.
@@ -1470,9 +1807,9 @@ QUAN TRỌNG:
 - Các ký hiệu như căn bậc hai (\\\\sqrt{}), phân số (\\\\frac{}{}), số mũ (^), chỉ số dưới (_), ngoặc nhọn ({}), ngoặc vuông ([]) phải đúng cú pháp LaTeX.
 - Đối với các bài toán so sánh, các dấu so sánh (>, <, =) và biểu thức so sánh PHẢI được bọc trong công thức toán học sử dụng LaTeX và dấu $, ví dụ: $5 > 3$, $12 < 15$, $x = 10$. Tuyệt đối không viết thô dạng 5 > 3 hay 12 < 15 ngoài công thức. Các phương án lựa chọn chứa dấu so sánh cũng phải được định dạng công thức LaTeX, ví dụ: $>$ hoặc $<$ hoặc $=$.
 - Ví dụ: "Cho $\\triangle ABC$ vuông tại $A$, có $\\widehat{B} = 30^\\circ$. Tính $\\sin C$." hoặc "Cho đường tròn $(O)$ và dây cung $AB$ sao cho $OH \\perp AB$ tại $H$."
-- Tuyệt đối KHÔNG tạo hình vẽ hoặc hình ảnh minh họa cho câu hỏi (trường "imagePrompt" phải luôn luôn để trống "").
+- Tuyệt đối KHÔNG tự vẽ/bịa hình minh họa mới bằng "imagePrompt" (trường "imagePrompt" luôn để trống ""); ${effectivePreserve ? 'chỉ gắn hình ảnh gốc có sẵn trong tài liệu thông qua "sourceImageId" (và "sourcePageNumber", "sourceImageBox" đối với PDF/ảnh).' : 'không sinh hình minh họa.'}
 
-${englishPercent === 100 ? 'Ngôn ngữ: 100% Tiếng Anh (English).' : englishPercent && englishPercent > 0 ? `Ngôn ngữ: Kết hợp ${englishPercent}% câu hỏi Tiếng Anh và ${100 - englishPercent}% câu hỏi Tiếng Việt.` : 'Ngôn ngữ: 100% Tiếng Việt (0% Tiếng Anh).'}`;
+${effectivePreserve ? 'Ngôn ngữ: Giữ nguyên ngôn ngữ gốc trong tài liệu tải lên.' : englishPercent === 100 ? 'Ngôn ngữ: 100% Tiếng Anh (English).' : englishPercent && englishPercent > 0 ? `Ngôn ngữ: Kết hợp ${englishPercent}% câu hỏi Tiếng Anh và ${100 - englishPercent}% câu hỏi Tiếng Việt.` : 'Ngôn ngữ: 100% Tiếng Việt (0% Tiếng Anh).'}`;
 
     return prompt;
   }
@@ -1941,19 +2278,36 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
   // Gemini API Route to generate questions from manual content
   app.post('/api/gemini/generate-questions-from-content', async (req, res) => {
     try {
-      const { subject, content, count, customInstructions, difficulty, englishPercent } = req.body;
+      const { subject, content, count, customInstructions, difficulty, englishPercent, preserveSourceQuestions, useSourceQuestionCount } = req.body;
+      const contentText = typeof content === 'string' ? content : '';
       const prompt = getGradeAndSubjectPrompt({
         subject,
         count,
         customInstructions,
         difficulty,
-        content,
-        englishPercent
+        hasParts: true,
+        englishPercent,
+        preserveSourceQuestions: Boolean(preserveSourceQuestions),
+        useSourceQuestionCount: Boolean(useSourceQuestionCount)
       });
 
-      const questions = await callGeminiOnServer([ { role: 'user', parts: [ { text: prompt } ] } ]);
+      const sourceParts = contentText.trim()
+        ? [{ text: `Nội dung tài liệu đính kèm:\n---\n${contentText}\n---` }]
+        : [];
+
+      const questions = await extractAllSourceQuestionsOnServer(
+        [{ text: prompt }],
+        sourceParts,
+        Boolean(preserveSourceQuestions),
+        Boolean(useSourceQuestionCount),
+        Number(count) || 0
+      );
       res.json(questions);
     } catch (error: any) {
+      if (req.body?.preserveSourceQuestions) {
+        console.error("Error preserving source questions from content:", error);
+        return res.status(500).json({ error: handleGeminiError(error) });
+      }
       console.warn("Error generating questions from content, falling back to local generator:", error);
       try {
         const { subject, content, count, difficulty, englishPercent } = req.body;
@@ -1966,23 +2320,37 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
     }
   });
 
-  // Gemini API Route to generate questions from files parts (image/pdf base64 or docx/xlsx text)
+  // Gemini API Route to generate questions from files parts (image/pdf base64, Gemini Files API URI, or docx/xlsx text)
   app.post('/api/gemini/generate-questions-from-parts', async (req, res) => {
+    const geminiFileNames: string[] = Array.isArray(req.body?.geminiFileNames)
+      ? req.body.geminiFileNames.filter((n: any) => typeof n === 'string' && n.trim().length > 0)
+      : [];
     try {
-      const { subject, parts, count, customInstructions, difficulty, englishPercent } = req.body;
+      const { subject, parts, count, customInstructions, difficulty, englishPercent, preserveSourceQuestions, useSourceQuestionCount } = req.body;
       const prompt = getGradeAndSubjectPrompt({
         subject,
         count,
         customInstructions,
         difficulty,
         hasParts: true,
-        englishPercent
+        englishPercent,
+        preserveSourceQuestions: Boolean(preserveSourceQuestions),
+        useSourceQuestionCount: Boolean(useSourceQuestionCount)
       });
 
-      const contentsArray = [{ role: 'user', parts: [{ text: prompt }, ...parts] }];
-      const questions = await callGeminiOnServer(contentsArray);
+      const questions = await extractAllSourceQuestionsOnServer(
+        [{ text: prompt }],
+        Array.isArray(parts) ? parts : [],
+        Boolean(preserveSourceQuestions),
+        Boolean(useSourceQuestionCount),
+        Number(count) || 0
+      );
       res.json(questions);
     } catch (error: any) {
+      if (req.body?.preserveSourceQuestions) {
+        console.error("Error preserving source questions from files:", error);
+        return res.status(500).json({ error: handleGeminiError(error) });
+      }
       console.warn("Error generating questions from parts, falling back to local generator:", error);
       try {
         const { subject, parts, count, difficulty, englishPercent } = req.body;
@@ -1997,6 +2365,15 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
         res.json(fallback);
       } catch (innerErr) {
         res.status(500).json({ error: handleGeminiError(error) });
+      }
+    } finally {
+      // Clean up temporary Gemini Files API objects asynchronously after generation
+      if (geminiFileNames.length > 0) {
+        Promise.all(
+          geminiFileNames.map((name) =>
+            getAI().files.delete({ name }).catch(() => {})
+          )
+        ).catch(() => {});
       }
     }
   });
@@ -2493,20 +2870,71 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
       errorStr.includes("unsupported") ||
       errorStr.includes("too large")
     ) {
-      return "Định dạng tài liệu không được hỗ trợ hoặc dung lượng quá lớn. Vui lòng tải lên ảnh (JPEG, PNG, WEBP) hoặc tài liệu PDF dưới 8MB.";
+      return "Định dạng tài liệu không được hỗ trợ hoặc tệp bị lỗi cấu trúc. Vui lòng thử lại với tệp PDF, Word (.docx), Excel (.xlsx) hoặc hình ảnh (JPEG, PNG, WEBP).";
     }
 
     return "Không thể tạo câu hỏi lúc này do sự cố kết nối tới dịch vụ AI. Bạn vui lòng thử lại sau một lát nhé!";
   }
 
+  // Salvage complete JSON objects if a very long array response was truncated mid-stream
+  function salvageTruncatedQuestionArray(rawText: string): any[] | null {
+    const startIdx = rawText.indexOf('[');
+    if (startIdx < 0) return null;
+    const body = rawText.slice(startIdx);
+    const items: any[] = [];
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    let objStart = -1;
+
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{') {
+        if (depth === 0) objStart = i;
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0 && objStart >= 0) {
+          const objSlice = body.slice(objStart, i + 1);
+          try {
+            items.push(JSON.parse(objSlice));
+          } catch {
+            try {
+              items.push(JSON.parse(objSlice.replace(/(?<!\\)\\(?![\\"\/bfnrtu])/g, '\\\\')));
+            } catch {}
+          }
+          objStart = -1;
+        }
+      }
+    }
+    return items.length > 0 ? items : null;
+  }
+
   // Helper function for server-side Gemini question generation
-  async function callGeminiOnServer(contentsArray: any[]): Promise<any[]> {
+  async function callGeminiOnServer(
+    contentsArray: any[],
+    temperature: number = 0.4,
+    options?: { allowEmpty?: boolean; maxOutputTokens?: number }
+  ): Promise<any[]> {
     try {
       const response = await generateContentWithRetry({
         model: "gemini-3.1-flash-lite",
         contents: contentsArray,
         config: {
-          temperature: 0.4,
+          temperature,
+          maxOutputTokens: options?.maxOutputTokens ?? 65536,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.ARRAY,
@@ -2514,6 +2942,7 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
               type: Type.OBJECT,
               properties: {
                 id: { type: Type.STRING },
+                sectionTitle: { type: Type.STRING, description: "Optional section/part heading from the uploaded document (e.g. 'Phần I. Trắc nghiệm', 'Bài 1: Đọc hiểu')." },
                 question: { type: Type.STRING },
                 options: {
                   type: Type.OBJECT,
@@ -2528,6 +2957,13 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
                 explanation: { type: Type.STRING },
                 difficulty: { type: Type.STRING, description: "Must be 'Easy', 'Medium', or 'Hard' based on complexity and typical 9th-grade student performance." },
                 imagePrompt: { type: Type.STRING, description: "Must always be an empty string \"\"." },
+                sourceImageId: { type: Type.STRING, description: "Optional ID of the original image from the uploaded document (e.g. 'DOC_IMG_1', 'PAGE_IMG_1', or 'PDF_FILE_1') if this question includes a figure/illustration." },
+                sourcePageNumber: { type: Type.INTEGER, description: "Optional 1-based page number inside the PDF file (when sourceImageId is 'PDF_FILE_k')." },
+                sourceImageBox: {
+                  type: Type.ARRAY,
+                  description: "Optional bounding box [ymin, xmin, ymax, xmax] scaled 0..1000 enclosing ONLY the figure/diagram/illustration for this question on PAGE_IMG_k or PDF_FILE_k page.",
+                  items: { type: Type.INTEGER }
+                },
                 isListening: { type: Type.BOOLEAN, description: "Optional. True if this is an English listening comprehension question." },
                 listeningText: { type: Type.STRING, description: "Optional. The exact English text to be read aloud for the listening question." },
                 vocabularyList: {
@@ -2550,6 +2986,7 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
       });
 
       if (!response.text) {
+        if (options?.allowEmpty) return [];
         throw new Error("AI không trả về nội dung. Vui lòng thử lại.");
       }
 
@@ -2558,18 +2995,223 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
       const jsonMatch = text.match(/\[[\s\S]*\]/);
       let jsonStr = jsonMatch ? jsonMatch[0] : text;
       
-      // Escape any backslash NOT preceded by another backslash, followed by 2 or more letters (LaTeX commands)
-      // This prevents JSON.parse from treating them as JSON escapes (e.g. \times as tab + imes, \frac as form feed + rac)
-      jsonStr = jsonStr.replace(/(?<!\\)\\(?=[a-zA-Z]{2,})/g, '\\\\');
+      // Only double-escape unescaped LaTeX commands (never break valid JSON escapes like \n, \r, \t followed by Vietnamese words)
+      const latexCmdPattern = /(?<!\\)\\(?=(?:times|text|triangle|tau|theta|to|top|tan|neq|nu|nabla|natural|neg|ni|not|rightarrow|rangle|rho|right|frac|forall|flat|begin|beta|bar|binom|big|cdot|cos|cot|cup|cap|circ|chi|cong|div|delta|Delta|dots|equiv|eta|exists|epsilon|gamma|Gamma|ge|geq|gt|hat|widehat|hbar|in|infty|int|iota|kappa|lambda|Lambda|le|leq|left|lim|ln|log|ldots|lt|map|max|mid|min|mu|omega|Omega|oplus|otimes|overline|parallel|partial|perp|phi|Phi|pi|Pi|pm|prime|prod|psi|Psi|quad|sigma|Sigma|sim|simeq|sin|sqrt|subset|subseteq|sum|supset|supseteq|upsilon|vec|overrightarrow|varphi|varepsilon|varpi|varrho|varsigma|vartheta|vdash|vee|wedge|wp|wr|xi|Xi|zeta)\b)/g;
+      jsonStr = jsonStr.replace(latexCmdPattern, '\\\\');
       
-      return JSON.parse(jsonStr);
+      let parsed: any;
+      try {
+        parsed = JSON.parse(jsonStr);
+      } catch {
+        try {
+          // Second-chance parse with broader escaping for any remaining stray LaTeX backslash
+          const fallbackEscaped = (jsonMatch ? jsonMatch[0] : text).replace(/(?<!\\)\\(?![\\"\/bfnrtu])/g, '\\\\');
+          parsed = JSON.parse(fallbackEscaped);
+        } catch {
+          // Third-chance salvage if a long response was truncated before closing ]
+          const salvaged = salvageTruncatedQuestionArray(text);
+          if (salvaged && salvaged.length > 0) {
+            parsed = salvaged;
+          } else {
+            throw new Error("AI trả về dữ liệu không đúng định dạng JSON.");
+          }
+        }
+      }
+
+      if (!Array.isArray(parsed)) {
+        if (options?.allowEmpty) return [];
+        throw new Error("AI không trả về danh sách câu hỏi hợp lệ.");
+      }
+
+      if (parsed.length === 0) {
+        if (options?.allowEmpty) return [];
+        throw new Error("AI không trả về danh sách câu hỏi hợp lệ.");
+      }
+
+      return parsed
+        .filter((item: any) => item && typeof item === 'object' && typeof item.question === 'string' && item.question.trim().length > 0)
+        .map((item: any, idx: number) => {
+          const rawOpts = item.options && typeof item.options === 'object' ? item.options : {};
+          const optA = String(rawOpts.A ?? rawOpts.a ?? '').trim();
+          const optB = String(rawOpts.B ?? rawOpts.b ?? '').trim();
+          const optC = String(rawOpts.C ?? rawOpts.c ?? '').trim();
+          const optD = String(rawOpts.D ?? rawOpts.d ?? '').trim();
+          const builtOptions: Record<string, string> = { A: optA, B: optB };
+          if (optC) builtOptions.C = optC;
+          if (optD) builtOptions.D = optD;
+
+          const cleanedQuestion = String(item.question)
+            .replace(/\[\[\s*IMAGE_ID\s*:\s*[^\]]+\]\]/gi, '')
+            .trim();
+
+          const validBox =
+            Array.isArray(item.sourceImageBox) &&
+            item.sourceImageBox.length === 4 &&
+            item.sourceImageBox.every((v: any) => typeof v === 'number' && !isNaN(v))
+              ? item.sourceImageBox.map((v: number) => Math.max(0, Math.min(1000, Math.round(v))))
+              : undefined;
+
+          const resultObj: any = {
+            ...item,
+            id: String(item.id || `q_${Date.now()}_${idx + 1}`),
+            question: cleanedQuestion,
+            options: builtOptions,
+            correctAnswer: String(item.correctAnswer || 'A').trim().toUpperCase(),
+            explanation: String(item.explanation || ''),
+            difficulty: item.difficulty || 'Medium',
+            imagePrompt: '',
+          };
+
+          if (typeof item.sectionTitle === 'string' && item.sectionTitle.trim()) {
+            resultObj.sectionTitle = item.sectionTitle.trim();
+          } else {
+            delete resultObj.sectionTitle;
+          }
+
+          if (typeof item.sourceImageId === 'string' && item.sourceImageId.trim()) {
+            resultObj.sourceImageId = item.sourceImageId.trim();
+          } else {
+            delete resultObj.sourceImageId;
+          }
+
+          if (typeof item.sourcePageNumber === 'number' && item.sourcePageNumber >= 1) {
+            resultObj.sourcePageNumber = Math.floor(item.sourcePageNumber);
+          } else {
+            delete resultObj.sourcePageNumber;
+          }
+
+          if (validBox) {
+            resultObj.sourceImageBox = validBox;
+          } else {
+            delete resultObj.sourceImageBox;
+          }
+
+          return resultObj;
+        });
     } catch (error: any) {
       console.error("Gemini Server-Side API Error:", error);
       if (error.message && (error.message.includes("400") || error.message.includes("MIME type"))) {
-        throw new Error("Định dạng tệp không được hỗ trợ hoặc tệp quá lớn. Vui lòng sử dụng PDF hoặc hình ảnh.");
+        throw new Error("Định dạng tệp không được hỗ trợ hoặc tệp bị lỗi cấu trúc. Vui lòng sử dụng PDF, Word hoặc hình ảnh.");
       }
       throw error;
     }
+  }
+
+  // Multi-pass continuation extractor to guarantee 100% of questions in uploaded documents are captured (never stopping early at 4 questions)
+  async function extractAllSourceQuestionsOnServer(
+    promptParts: any[],
+    sourceParts: any[],
+    preserveSourceQuestions: boolean,
+    useSourceQuestionCount: boolean,
+    requestedCount: number
+  ): Promise<any[]> {
+    const temperature = preserveSourceQuestions ? 0.1 : 0.35;
+    const normalizeKey = (q: any) =>
+      String(q?.question || '')
+        .toLowerCase()
+        .replace(/^(câu|bài)\s*\d+\s*[:.)\-]?\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 140);
+
+    // Pass 1: initial full extraction
+    const allQuestions: any[] = [];
+    const seenKeys = new Set<string>();
+
+    const firstBatch = await callGeminiOnServer(
+      [{ role: 'user', parts: [...promptParts, ...sourceParts] }],
+      temperature,
+      { maxOutputTokens: 65536 }
+    );
+
+    for (const q of firstBatch) {
+      const k = normalizeKey(q);
+      if (k && !seenKeys.has(k)) {
+        seenKeys.add(k);
+        allQuestions.push(q);
+      }
+    }
+
+    // If user explicitly did NOT want full document count and already reached requestedCount, return immediately
+    if (!useSourceQuestionCount && requestedCount > 0 && allQuestions.length >= requestedCount) {
+      return allQuestions.slice(0, requestedCount);
+    }
+
+    // Automatic continuation passes (up to 4 extra passes) to pick up any remaining sections/pages/questions
+    const MAX_CONTINUATION_PASSES = 4;
+    const MAX_TOTAL_QUESTIONS = 100;
+
+    for (let pass = 1; pass <= MAX_CONTINUATION_PASSES; pass++) {
+      if (sourceParts.length === 0) break;
+      if (allQuestions.length >= MAX_TOTAL_QUESTIONS) break;
+      if (!useSourceQuestionCount && requestedCount > 0 && allQuestions.length >= requestedCount) break;
+
+      const extractedSummary = allQuestions
+        .map((q, idx) => `${idx + 1}. ${q.sectionTitle ? `[${q.sectionTitle}] ` : ''}${String(q.question).replace(/\s+/g, ' ').slice(0, 120)}`)
+        .join('\n');
+
+      const remainingTargetNote = !useSourceQuestionCount && requestedCount > 0
+        ? `Cần bổ sung thêm đúng ${requestedCount - allQuestions.length} câu hỏi tiếp theo dựa trên tài liệu.`
+        : `Cần trích xuất ĐẦY ĐỦ 100% TẤT CẢ các câu hỏi và bài tập còn lại trong tài liệu (không giới hạn số lượng).`;
+
+      const modeSpecificRules = preserveSourceQuestions
+        ? `4. Với MỌI câu hỏi hoặc bài tập còn thiếu trong tài liệu:
+   - Giữ nguyên văn nội dung gốc, thứ tự gốc, tên phần/mục vào "sectionTitle".
+   - Nếu câu đó là tự luận / điền khuyết / nối / bài tập chưa có sẵn 4 lựa chọn A, B, C, D thì giữ nguyên đề bài gốc và tạo 4 lựa chọn trắc nghiệm A, B, C, D hợp lý (1 đáp án đúng chính xác).
+   - Nếu câu đó có hình vẽ/ảnh minh họa gốc trong tài liệu Word/PDF/ảnh, bắt buộc gắn đúng "sourceImageId" (và "sourcePageNumber", "sourceImageBox" đối với PDF/ảnh).
+   - Viết "explanation" thật ngắn gọn (1 câu ngắn).
+5. CHỈ trả về mảng rỗng [] NẾU VÀ CHỈ NẾU bạn đã kiểm tra kỹ tới tận dòng cuối cùng của trang cuối cùng và chắc chắn KHÔNG còn bất kỳ câu hỏi hay bài tập nào khác trong tài liệu.`
+        : `4. Tạo thêm các câu hỏi trắc nghiệm 4 lựa chọn A, B, C, D chính xác bám sát các phần kiến thức/bài tập còn lại trong tài liệu (viết "explanation" ngắn gọn 1 câu).
+5. Nếu tài liệu thực sự không còn nội dung hay câu hỏi nào khác để khai thác thì mới trả về mảng rỗng [].`;
+
+      const continuationPrompt = `BẠN ĐANG TIẾP TỤC XỬ LÝ TÀI LIỆU GỬI LÊN (Lượt kiểm tra bổ sung #${pass}).
+
+Hiện tại đã có ${allQuestions.length} câu hỏi sau từ tài liệu:
+${extractedSummary}
+
+NHIỆM VỤ BẮT BUỘC:
+1. Hãy rà soát thật kỹ TỪ ĐẦU ĐẾN CUỐI toàn bộ tài liệu đính kèm (TẤT CẢ các trang, các bảng, Phần I Trắc nghiệm, Phần II Tự luận, Phần III, Bài 1, Bài 2, Bài 3, các câu Đúng/Sai, điền khuyết, nối cột, đặt tính rồi tính, tìm x, giải toán, đọc hiểu, các ý nhỏ a/b/c...).
+2. ${remainingTargetNote}
+3. TUYỆT ĐỐI KHÔNG lặp lại bất kỳ câu nào đã có trong danh sách ${allQuestions.length} câu ở trên.
+${modeSpecificRules}`;
+
+      let nextBatch: any[] = [];
+      try {
+        nextBatch = await callGeminiOnServer(
+          [{ role: 'user', parts: [{ text: continuationPrompt }, ...sourceParts] }],
+          temperature,
+          { allowEmpty: true, maxOutputTokens: 65536 }
+        );
+      } catch (contErr) {
+        console.warn(`[SourceExtract] Continuation pass #${pass} failed, returning ${allQuestions.length} extracted questions:`, contErr);
+        break;
+      }
+
+      let addedCount = 0;
+      for (const q of nextBatch) {
+        const k = normalizeKey(q);
+        if (k && !seenKeys.has(k)) {
+          seenKeys.add(k);
+          allQuestions.push(q);
+          addedCount++;
+        }
+      }
+
+      console.log(`[SourceExtract] Pass #${pass} added ${addedCount} more questions (total: ${allQuestions.length})`);
+      if (addedCount === 0) {
+        break;
+      }
+    }
+
+    // Re-number sequential IDs cleanly
+    const finalList = !useSourceQuestionCount && requestedCount > 0
+      ? allQuestions.slice(0, requestedCount)
+      : allQuestions;
+
+    return finalList.map((q, idx) => ({
+      ...q,
+      id: `q_${Date.now()}_${idx + 1}`,
+    }));
   }
 
   // Vite middleware for development
