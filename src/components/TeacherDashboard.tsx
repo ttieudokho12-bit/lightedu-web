@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, Users, Send, BookOpen, Trash2, CheckCircle, CheckCircle2, AlertCircle, Loader2, Sparkles, FileText, BarChart3, ChevronRight, User, Clock, Award, BrainCircuit, X, Library, Upload, FileUp, Download, CheckSquare, Square, Eye, Copy, HelpCircle, Home, Volume2, Mic, Play, Languages, Camera, Folder, Target, Pencil, Key, Search, Bot, ScanLine, QrCode, Gamepad2, Share2, Link2, Check, Calendar } from 'lucide-react';
+import { Plus, Users, Send, BookOpen, Trash2, CheckCircle, CheckCircle2, AlertCircle, Loader2, Sparkles, FileText, BarChart3, ChevronRight, User, Clock, Award, BrainCircuit, X, Library, Upload, FileUp, Download, CheckSquare, Square, Eye, Copy, HelpCircle, Home, Volume2, Mic, Play, Languages, Camera, Folder, Target, Pencil, Key, Search, Bot, ScanLine, QrCode, Gamepad2, Share2, Link2, Check, Calendar, Save } from 'lucide-react';
 import { db, auth, serverTimestamp, handleFirestoreError, OperationType, parseDate } from '../firebase';
-import { collection, addDoc, query, where, onSnapshot, deleteDoc, doc, getDocs, orderBy, writeBatch } from 'firebase/firestore';
+import { collection, addDoc, query, where, onSnapshot, deleteDoc, doc, getDocs, orderBy, writeBatch, updateDoc } from 'firebase/firestore';
 import { ClassRoom, Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, Question, Assignment, QuizResult, PronunciationResult, UserProfile, QuizTemplate, PREDEFINED_TOPICS, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
 import { generateQuestions, generateQuestionsFromContent, analyzeStudentPerformance, generateQuestionsFromFiles } from '../services/gemini';
 import { LazyQuestionImage } from './LazyQuestionImage';
+import { QuestionEditorCard } from './QuestionEditorCard';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -285,11 +286,15 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
     setAssignClassesByTemplate({});
   }, [activeSchoolYear]);
 
-  // View & Re-assign State
+  // View, Edit & Re-assign State
+  const [editingGeneratedIndex, setEditingGeneratedIndex] = useState<number | null>(null);
   const [viewingQuiz, setViewingQuiz] = useState<Question[] | null>(null);
   const [viewingQuizTitle, setViewingQuizTitle] = useState('');
   const [viewingQuizId, setViewingQuizId] = useState<string | null>(null);
   const [viewingQuizType, setViewingQuizType] = useState<'assignment' | 'template' | null>(null);
+  const [editingViewingIndex, setEditingViewingIndex] = useState<number | null>(null);
+  const [viewingQuizDirty, setViewingQuizDirty] = useState(false);
+  const [isSavingViewingQuiz, setIsSavingViewingQuiz] = useState(false);
   const [reassigningAssignment, setReassigningAssignment] = useState<Assignment | null>(null);
   const [reassignToClasses, setReassignToClasses] = useState<string[]>([]);
   const [isReassigning, setIsReassigning] = useState(false);
@@ -636,6 +641,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
       }
 
       setGeneratedQuestions(normalized);
+      setEditingGeneratedIndex(null);
       setGeneratedSubjectLabel(effectiveSubject);
       
       // Set default title if empty or if it still holds the previous auto-generated title
@@ -684,6 +690,159 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'quiz_templates');
       setToast({ message: 'Lỗi khi lưu đề thi.', type: 'error' });
+    }
+  };
+
+  const handleUpdateGeneratedQuestion = (index: number, updated: Question) => {
+    setGeneratedQuestions((prev) => prev.map((q, idx) => (idx === index ? updated : q)));
+    setEditingGeneratedIndex(null);
+    setToast({ message: `Đã lưu chỉnh sửa Câu ${index + 1}!`, type: 'success' });
+  };
+
+  const handleDeleteGeneratedQuestion = (index: number) => {
+    setGeneratedQuestions((prev) => prev.filter((_, idx) => idx !== index));
+    setEditingGeneratedIndex((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+    setToast({ message: `Đã xóa Câu ${index + 1}.`, type: 'success' });
+  };
+
+  const handleAddGeneratedQuestion = (effectiveSubject?: Subject) => {
+    const newQ: Question = {
+      id: `q_manual_${Date.now()}`,
+      question: '',
+      options: { A: '', B: '', C: '', D: '' },
+      correctAnswer: 'A',
+      explanation: '',
+      difficulty: 'Medium',
+    };
+    const nextIndex = generatedQuestions.length;
+    setGeneratedQuestions((prev) => [...prev, newQ]);
+    if (effectiveSubject && !generatedSubjectLabel) {
+      setGeneratedSubjectLabel(effectiveSubject);
+    }
+    if (!assignmentTitle.trim()) {
+      const subj = effectiveSubject || selectedSubject;
+      const autoTitle = isTrangNguyenSubject(subj) ? `Đề Ôn thi ${subj}` : `Đề ôn tập ${subj}`;
+      lastAutoTitleRef.current = autoTitle;
+      setAssignmentTitle(autoTitle);
+    }
+    setEditingGeneratedIndex(nextIndex);
+    setTimeout(() => {
+      generatedPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+  };
+
+  const openQuizViewer = (
+    questions: Question[],
+    title: string,
+    id: string,
+    type: 'assignment' | 'template',
+    subjectLabel?: string,
+    editFirstQuestion = false
+  ) => {
+    const normalized = normalizeQuestions(questions);
+    setViewingQuiz(normalized);
+    setViewingQuizTitle(title);
+    setViewingQuizId(id);
+    setViewingQuizType(type);
+    setViewingQuizSubject(subjectLabel || '');
+    setViewingQuizDirty(false);
+    setEditingViewingIndex(editFirstQuestion && normalized.length > 0 ? 0 : null);
+  };
+
+  const closeQuizViewer = () => {
+    setViewingQuiz(null);
+    setViewingQuizId(null);
+    setViewingQuizType(null);
+    setViewingQuizSubject('');
+    setEditingViewingIndex(null);
+    setViewingQuizDirty(false);
+  };
+
+  const handleUpdateViewingQuestion = (index: number, updated: Question) => {
+    setViewingQuiz((prev) => (prev ? prev.map((q, idx) => (idx === index ? updated : q)) : prev));
+    setEditingViewingIndex(null);
+    setViewingQuizDirty(true);
+    setToast({ message: `Đã cập nhật Câu ${index + 1}. Bấm "Lưu thay đổi" để lưu vào hệ thống.`, type: 'success' });
+  };
+
+  const handleDeleteViewingQuestion = (index: number) => {
+    setViewingQuiz((prev) => (prev ? prev.filter((_, idx) => idx !== index) : prev));
+    setEditingViewingIndex((prev) => {
+      if (prev === null) return null;
+      if (prev === index) return null;
+      return prev > index ? prev - 1 : prev;
+    });
+    setViewingQuizDirty(true);
+  };
+
+  const handleAddViewingQuestion = () => {
+    const newQ: Question = {
+      id: `q_manual_${Date.now()}`,
+      question: '',
+      options: { A: '', B: '', C: '', D: '' },
+      correctAnswer: 'A',
+      explanation: '',
+      difficulty: 'Medium',
+    };
+    const nextIdx = viewingQuiz ? viewingQuiz.length : 0;
+    setViewingQuiz((prev) => (prev ? [...prev, newQ] : [newQ]));
+    setEditingViewingIndex(nextIdx);
+    setViewingQuizDirty(true);
+  };
+
+  const handleSaveViewingQuizChanges = async () => {
+    if (!viewingQuizId || !viewingQuizType || !viewingQuiz) return;
+    if (editingViewingIndex !== null) {
+      setToast({ message: 'Vui lòng bấm "Lưu câu hỏi" hoặc "Hủy" ở câu đang sửa trước khi lưu toàn bộ đề.', type: 'error' });
+      return;
+    }
+    const trimmedTitle = viewingQuizTitle.trim();
+    if (!trimmedTitle) {
+      setToast({ message: 'Vui lòng nhập tiêu đề đề thi.', type: 'error' });
+      return;
+    }
+    if (viewingQuiz.length === 0) {
+      setToast({ message: 'Đề thi phải có ít nhất 1 câu hỏi.', type: 'error' });
+      return;
+    }
+
+    const sanitizedQuestions = normalizeQuestions(viewingQuiz);
+    const collectionName = viewingQuizType === 'assignment' ? 'assignments' : 'quiz_templates';
+
+    setIsSavingViewingQuiz(true);
+    try {
+      await updateDoc(doc(db, collectionName, viewingQuizId), {
+        title: trimmedTitle,
+        questions: sanitizedQuestions,
+      });
+
+      if (viewingQuizType === 'template') {
+        setQuizTemplates((prev) =>
+          prev.map((t) =>
+            t.id === viewingQuizId ? { ...t, title: trimmedTitle, questions: sanitizedQuestions } : t
+          )
+        );
+      } else {
+        setRawAssignments((prev) =>
+          prev.map((a) =>
+            a.id === viewingQuizId ? { ...a, title: trimmedTitle, questions: sanitizedQuestions } : a
+          )
+        );
+      }
+
+      setViewingQuiz(sanitizedQuestions);
+      setViewingQuizTitle(trimmedTitle);
+      setViewingQuizDirty(false);
+      setToast({ message: 'Đã lưu các thay đổi của đề thi thành công!', type: 'success' });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${collectionName}/${viewingQuizId}`);
+      setToast({ message: 'Lỗi khi lưu thay đổi đề thi.', type: 'error' });
+    } finally {
+      setIsSavingViewingQuiz(false);
     }
   };
 
@@ -821,8 +980,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
         // Optimistic UI update
         setQuizTemplates(prev => prev.filter(t => t.id !== id));
         if (viewingQuizId === id) {
-          setViewingQuiz(null);
-          setViewingQuizId(null);
+          closeQuizViewer();
         }
         try {
           await deleteDoc(doc(db, 'quiz_templates', id));
@@ -917,6 +1075,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
 
       setToast({ message: 'Đã gửi đề bài vào lớp thành công!', type: 'success' });
       setGeneratedQuestions([]);
+      setEditingGeneratedIndex(null);
       setAssignmentTitle('');
       setTopic('');
       setManualContent('');
@@ -938,8 +1097,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
         // Optimistic UI update
         setRawAssignments(prev => prev.filter(a => a.id !== id));
         if (viewingQuizId === id) {
-          setViewingQuiz(null);
-          setViewingQuizId(null);
+          closeQuizViewer();
         }
         try {
           await deleteDoc(doc(db, 'assignments', id));
@@ -1468,16 +1626,20 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                           );
                         })()}
                         <button 
-                          onClick={() => {
-                            setViewingQuiz(as.questions);
-                            setViewingQuizTitle(as.title);
-                            setViewingQuizId(as.id);
-                            setViewingQuizType('assignment');
-                          }}
-                          className="p-3 text-emerald-600 hover:bg-emerald-50 rounded-xl transition-all hover:scale-110 active:scale-95 shadow-sm bg-white border border-stone-50"
-                          title="Xem nội dung đề"
+                          type="button"
+                          onClick={() => openQuizViewer(as.questions, as.title, as.id, 'assignment', as.subject, false)}
+                          className="p-3 text-emerald-600 hover:bg-emerald-50 rounded-xl transition-all hover:scale-110 active:scale-95 shadow-sm bg-white border border-stone-50 cursor-pointer"
+                          title="Xem & sửa nội dung đề"
                         >
                           <Eye className="w-5 h-5" />
+                        </button>
+                        <button 
+                          type="button"
+                          onClick={() => openQuizViewer(as.questions, as.title, as.id, 'assignment', as.subject, true)}
+                          className="p-3 text-sky-600 hover:bg-sky-50 rounded-xl transition-all hover:scale-110 active:scale-95 shadow-sm bg-white border border-stone-50 cursor-pointer"
+                          title="Sửa câu hỏi & đáp án đề thi"
+                        >
+                          <Pencil className="w-5 h-5" />
                         </button>
                         <button 
                           onClick={() => {
@@ -2193,12 +2355,28 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                 )}
 
                 {!isGenerating && (
-                  <p className="text-xs text-stone-500 flex items-center justify-center gap-1.5 font-medium text-center">
-                    <CheckCircle2 className={`w-4 h-4 shrink-0 ${isTrangNguyenTab ? 'text-rose-600' : 'text-[#00A66C]'}`} />
-                    {isTrangNguyenTab && creationMode === 'topic' && !topic.trim()
-                      ? 'Thầy/cô có thể chọn một chuyên đề ở trên hoặc bấm "Tạo đề thi tự động" ngay để tạo đề tổng hợp'
-                      : 'Hệ thống sẽ phân tích tài liệu và tạo đề thi phù hợp nhất cho bạn'}
-                  </p>
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+                    <p className="text-xs text-stone-500 flex items-center justify-center gap-1.5 font-medium text-center">
+                      <CheckCircle2 className={`w-4 h-4 shrink-0 ${isTrangNguyenTab ? 'text-rose-600' : 'text-[#00A66C]'}`} />
+                      {isTrangNguyenTab && creationMode === 'topic' && !topic.trim()
+                        ? 'Thầy/cô có thể chọn một chuyên đề ở trên hoặc bấm "Tạo đề thi tự động" ngay để tạo đề tổng hợp'
+                        : 'Hệ thống sẽ phân tích tài liệu và tạo đề thi phù hợp nhất cho bạn'}
+                    </p>
+                    {generatedQuestions.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleAddGeneratedQuestion(selectedSubject)}
+                        className={`shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                          isTrangNguyenTab
+                            ? 'border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100'
+                            : 'border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                        }`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Tự soạn câu hỏi
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -2216,18 +2394,30 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
               <div className="flex items-center justify-between gap-3 border-b border-stone-100 pb-6 flex-wrap">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h4 className="text-xl font-extrabold text-stone-900">Xem trước & Giao bài</h4>
+                    <h4 className="text-xl font-extrabold text-stone-900">Xem trước, Chỉnh sửa & Giao bài</h4>
                     <span className={`px-3 py-1 rounded-full text-xs font-extrabold ${
                       isTrangNguyenTab ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
                     }`}>
-                      Đã tạo {generatedQuestions.length} câu hỏi
+                      {generatedQuestions.length} câu hỏi
                     </span>
                   </div>
                   <p className="text-xs font-semibold text-stone-500">
-                    Môn / Chuyên mục: <strong className="text-stone-700">{generatedSubjectLabel || selectedSubject}</strong>
+                    Môn / Chuyên mục: <strong className="text-stone-700">{generatedSubjectLabel || selectedSubject}</strong> · Bấm nút <strong>Sửa</strong> trên từng câu để chỉnh nội dung, đáp án và đáp án đúng
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleAddGeneratedQuestion(selectedSubject)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      isTrangNguyenTab
+                        ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    }`}
+                  >
+                    <Plus className="w-4 h-4" />
+                    Thêm câu hỏi
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -2244,7 +2434,10 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                   </button>
                   <button
                     type="button"
-                    onClick={() => setGeneratedQuestions([])}
+                    onClick={() => {
+                      setGeneratedQuestions([]);
+                      setEditingGeneratedIndex(null);
+                    }}
                     className="text-red-500 hover:bg-red-50 p-2 rounded-xl transition-colors cursor-pointer"
                     title="Xóa bản xem trước"
                   >
@@ -2276,45 +2469,109 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                 </div>
               </div>
 
-              <div className="max-h-96 overflow-y-auto space-y-4 p-6 bg-stone-50 rounded-2xl border border-stone-100">
+              <div className="max-h-[38rem] overflow-y-auto space-y-4 p-4 sm:p-6 bg-stone-50 rounded-2xl border border-stone-100">
                 {generatedQuestions.map((q, i) => {
                   const prevSection = i > 0 ? generatedQuestions[i - 1]?.sectionTitle : undefined;
                   const showSectionHeader = Boolean(q.sectionTitle && q.sectionTitle !== prevSection);
+                  const isEditingThis = editingGeneratedIndex === i;
+                  const correctKey = normalizeOptionKey(q.correctAnswer);
+
                   return (
-                    <React.Fragment key={i}>
-                      {showSectionHeader && (
+                    <React.Fragment key={q.id || i}>
+                      {showSectionHeader && !isEditingThis && (
                         <div className="px-4 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-extrabold uppercase tracking-wide">
                           {q.sectionTitle}
                         </div>
                       )}
-                      <div className="p-4 bg-white rounded-xl border border-stone-100 shadow-sm">
-                        <div className="font-bold text-stone-800 mb-2 flex gap-2">
-                          <span>{i + 1}.</span>
-                          <div className="flex-1 space-y-3 whitespace-pre-line">
-                            <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
-                            <LazyQuestionImage 
-                              imagePrompt={q.imagePrompt} 
-                              questionText={q.question} 
-                              initialImage={q.image} 
-                              onImageLoaded={(url) => handleImageLoaded(i, url)} 
-                            />
+                      {isEditingThis ? (
+                        <QuestionEditorCard
+                          question={q}
+                          index={i}
+                          accent={isTrangNguyenTab ? 'rose' : 'emerald'}
+                          onSave={(updated) => handleUpdateGeneratedQuestion(i, updated)}
+                          onCancel={() => {
+                            if (!q.question.trim() && !q.options?.A?.trim()) {
+                              handleDeleteGeneratedQuestion(i);
+                            } else {
+                              setEditingGeneratedIndex(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <div className="p-4 bg-white rounded-xl border border-stone-100 hover:border-stone-300 shadow-sm transition-colors">
+                          <div className="flex items-start justify-between gap-3 mb-2">
+                            <div className="font-bold text-stone-800 flex gap-2 flex-1 min-w-0">
+                              <span className={isTrangNguyenTab ? 'text-rose-600' : 'text-emerald-600'}>{i + 1}.</span>
+                              <div className="flex-1 space-y-3 whitespace-pre-line min-w-0">
+                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
+                                <LazyQuestionImage 
+                                  imagePrompt={q.imagePrompt} 
+                                  questionText={q.question} 
+                                  initialImage={q.image} 
+                                  onImageLoaded={(url) => handleImageLoaded(i, url)} 
+                                />
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setEditingGeneratedIndex(i)}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                  isTrangNguyenTab
+                                    ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                    : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                }`}
+                                title="Sửa câu hỏi, đáp án và đáp án đúng"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Sửa</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteGeneratedQuestion(i)}
+                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                title="Xóa câu hỏi này"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-xs text-stone-500 mb-2 ml-6">
-                          {getOrderedOptionEntries(q.options).map(([key, value]) => (
-                            <div key={key} className="flex gap-2">
-                              <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} font-bold`} />
-                              <span className="flex-1">
-                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-stone-600 mb-2 ml-6">
+                            {getOrderedOptionEntries(q.options).map(([key, value]) => {
+                              const isCorrect = key === correctKey;
+                              return (
+                                <div
+                                  key={key}
+                                  className={`flex gap-2 px-2.5 py-1.5 rounded-lg border ${
+                                    isCorrect
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-bold'
+                                      : 'bg-stone-50/70 border-stone-100 text-stone-600'
+                                  }`}
+                                >
+                                  <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} font-bold shrink-0`} />
+                                  <span className="flex-1 min-w-0">
+                                    <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="ml-6 flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-emerald-600 text-xs font-bold flex items-center gap-1">
+                              <span>Đáp án đúng:</span>
+                              <span translate="no" aria-label={correctKey} className={`notranslate option-letter-${correctKey}`} />
+                            </p>
+                          </div>
+                          {q.explanation && q.explanation.trim() && (
+                            <div className="mt-2 ml-6 px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-100 text-[11px] text-indigo-800">
+                              <span className="font-bold">Giải thích: </span>
+                              <span className="inline">
+                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
                               </span>
                             </div>
-                          ))}
+                          )}
                         </div>
-                        <p className="text-emerald-600 text-xs font-bold ml-6 flex items-center gap-1">
-                          <span>Đáp án đúng:</span>
-                          <span translate="no" aria-label={normalizeOptionKey(q.correctAnswer)} className={`notranslate option-letter-${normalizeOptionKey(q.correctAnswer)}`} />
-                        </p>
-                      </div>
+                      )}
                     </React.Fragment>
                   );
                 })}
@@ -2322,8 +2579,8 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
 
               <button 
                 onClick={handleSendToClass}
-                disabled={!selectedClass || !assignmentTitle}
-                className="w-full py-5 bg-emerald-600 text-white font-bold rounded-2xl hover:bg-emerald-700 disabled:bg-stone-200 transition-all flex items-center justify-center gap-3 shadow-xl"
+                disabled={!selectedClass || !assignmentTitle || editingGeneratedIndex !== null}
+                className="w-full py-5 bg-emerald-600 text-white font-bold rounded-2xl hover:bg-emerald-700 disabled:bg-stone-200 transition-all flex items-center justify-center gap-3 shadow-xl cursor-pointer disabled:cursor-not-allowed"
               >
                 <Send className="w-6 h-6" />
                 Giao bài cho lớp ngay
@@ -2331,7 +2588,8 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
 
               <button 
                 onClick={handleSaveToLibrary}
-                className="w-full py-4 border-2 border-stone-900 text-stone-900 font-bold rounded-2xl hover:bg-stone-50 transition-all flex items-center justify-center gap-3"
+                disabled={editingGeneratedIndex !== null}
+                className="w-full py-4 border-2 border-stone-900 text-stone-900 font-bold rounded-2xl hover:bg-stone-50 disabled:opacity-50 transition-all flex items-center justify-center gap-3 cursor-pointer disabled:cursor-not-allowed"
               >
                 <Library className="w-6 h-6" />
                 Lưu vào thư viện đề thi
@@ -2391,16 +2649,19 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setViewingQuiz(template.questions);
-                              setViewingQuizTitle(template.title);
-                              setViewingQuizId(template.id!);
-                              setViewingQuizType('template');
-                            }}
+                            onClick={() => openQuizViewer(template.questions, template.title, template.id!, 'template', template.subject, false)}
                             className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-xl transition-all cursor-pointer"
-                            title="Xem nội dung đề"
+                            title="Xem & sửa nội dung đề"
                           >
                             <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openQuizViewer(template.questions, template.title, template.id!, 'template', template.subject, true)}
+                            className="p-2 text-sky-600 hover:bg-sky-50 rounded-xl transition-all cursor-pointer"
+                            title="Sửa câu hỏi & đáp án đề thi"
+                          >
+                            <Pencil className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
@@ -2506,16 +2767,20 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                           {copiedTemplateId === template.id ? <Check className="w-5 h-5" /> : <Share2 className="w-5 h-5" />}
                         </button>
                         <button 
-                          onClick={() => {
-                            setViewingQuiz(template.questions);
-                            setViewingQuizTitle(template.title);
-                            setViewingQuizId(template.id!);
-                            setViewingQuizType('template');
-                          }}
+                          type="button"
+                          onClick={() => openQuizViewer(template.questions, template.title, template.id!, 'template', template.subject, false)}
                           className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-xl transition-all cursor-pointer"
-                          title="Xem nội dung"
+                          title="Xem & sửa nội dung"
                         >
                           <Eye className="w-5 h-5" />
+                        </button>
+                        <button 
+                          type="button"
+                          onClick={() => openQuizViewer(template.questions, template.title, template.id!, 'template', template.subject, true)}
+                          className="p-2 text-sky-600 hover:bg-sky-50 rounded-xl transition-all cursor-pointer"
+                          title="Sửa câu hỏi & đáp án"
+                        >
+                          <Pencil className="w-5 h-5" />
                         </button>
                         <button 
                           type="button"
@@ -3198,7 +3463,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
         )}
       </AnimatePresence>
 
-      {/* Quiz Preview Modal */}
+      {/* Quiz Preview & Edit Modal */}
       <AnimatePresence>
         {viewingQuiz && (
           <motion.div 
@@ -3213,67 +3478,145 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
               exit={{ scale: 0.9, y: 20 }}
               className="bg-white w-full max-w-4xl max-h-[90vh] rounded-[40px] shadow-2xl overflow-hidden flex flex-col border border-stone-100"
             >
-              <div className="p-8 bg-emerald-600 text-white flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 bg-white/20 rounded-2xl flex items-center justify-center">
-                    <Eye className="w-6 h-6" />
+              <div className={`p-6 sm:p-8 text-white flex items-center justify-between gap-4 ${
+                isTrangNguyenSubject(viewingQuizSubject) ? 'bg-rose-600' : 'bg-emerald-600'
+              }`}>
+                <div className="flex items-center gap-4 min-w-0 flex-1">
+                  <div className="w-12 h-12 shrink-0 bg-white/20 rounded-2xl flex items-center justify-center">
+                    <Pencil className="w-6 h-6" />
                   </div>
-                  <div>
-                    <h3 className="text-xl font-bold">Xem nội dung đề thi</h3>
-                    <p className="text-xs text-emerald-100 font-bold uppercase tracking-widest">{viewingQuizTitle}</p>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-lg sm:text-xl font-bold">Xem & Chỉnh sửa đề thi</h3>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-bold">
+                        {viewingQuiz.length} câu hỏi
+                      </span>
+                      {viewingQuizDirty && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 text-[11px] font-extrabold">
+                          Chưa lưu thay đổi
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={viewingQuizTitle}
+                      onChange={(e) => {
+                        setViewingQuizTitle(e.target.value);
+                        setViewingQuizDirty(true);
+                      }}
+                      placeholder="Nhập tiêu đề đề thi..."
+                      className="w-full max-w-xl px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/20 focus:bg-white focus:text-stone-900 text-white placeholder-white/70 text-xs sm:text-sm font-bold outline-none transition-all"
+                    />
                   </div>
                 </div>
                 <button 
-                  onClick={() => setViewingQuiz(null)}
-                  className="p-2 hover:bg-white/10 rounded-xl transition-all"
+                  type="button"
+                  onClick={closeQuizViewer}
+                  className="p-2 hover:bg-white/10 rounded-xl transition-all shrink-0 cursor-pointer"
                 >
                   <X className="w-6 h-6" />
                 </button>
               </div>
 
-              <div className="p-8 overflow-y-auto custom-scrollbar flex-1 bg-stone-50">
-                <div className="space-y-6">
+              <div className="p-6 sm:p-8 overflow-y-auto custom-scrollbar flex-1 bg-stone-50">
+                <div className="space-y-5">
                   {viewingQuiz.map((q, i) => {
                     const prevSection = i > 0 ? viewingQuiz[i - 1]?.sectionTitle : undefined;
                     const showSectionHeader = Boolean(q.sectionTitle && q.sectionTitle !== prevSection);
+                    const isEditingThis = editingViewingIndex === i;
+                    const correctKey = normalizeOptionKey(q.correctAnswer);
                     return (
-                      <React.Fragment key={i}>
-                        {showSectionHeader && (
+                      <React.Fragment key={q.id || i}>
+                        {showSectionHeader && !isEditingThis && (
                           <div className="px-4 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-extrabold uppercase tracking-wide">
                             {q.sectionTitle}
                           </div>
                         )}
-                        <div className="p-6 bg-white rounded-2xl border border-stone-200 shadow-sm">
-                          <div className="font-bold text-stone-900 mb-4 flex gap-3">
-                            <span className="text-emerald-600">Câu {i + 1}.</span>
-                            <div className="flex-1 space-y-3 whitespace-pre-line">
-                              <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
-                              <LazyQuestionImage 
-                                imagePrompt={q.imagePrompt} 
-                                questionText={q.question} 
-                                initialImage={q.image} 
-                              />
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 ml-10">
-                            {getOrderedOptionEntries(q.options).map(([key, value]) => (
-                              <div key={key} className={`p-3 rounded-xl border text-sm flex gap-3 ${key === normalizeOptionKey(q.correctAnswer) ? 'bg-emerald-50 border-emerald-200 text-emerald-700 font-bold' : 'bg-stone-50 border-stone-100 text-stone-600'}`}>
-                                <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} opacity-50`} />
-                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                        {isEditingThis ? (
+                          <QuestionEditorCard
+                            question={q}
+                            index={i}
+                            accent={isTrangNguyenSubject(viewingQuizSubject) ? 'rose' : 'emerald'}
+                            onSave={(updated) => handleUpdateViewingQuestion(i, updated)}
+                            onCancel={() => {
+                              if (!q.question.trim() && !q.options?.A?.trim()) {
+                                handleDeleteViewingQuestion(i);
+                              } else {
+                                setEditingViewingIndex(null);
+                              }
+                            }}
+                          />
+                        ) : (
+                          <div className="p-5 sm:p-6 bg-white rounded-2xl border border-stone-200 hover:border-stone-300 shadow-sm transition-colors">
+                            <div className="flex items-start justify-between gap-3 mb-4">
+                              <div className="font-bold text-stone-900 flex gap-3 flex-1 min-w-0">
+                                <span className={isTrangNguyenSubject(viewingQuizSubject) ? 'text-rose-600 shrink-0' : 'text-emerald-600 shrink-0'}>Câu {i + 1}.</span>
+                                <div className="flex-1 space-y-3 whitespace-pre-line min-w-0">
+                                  <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
+                                  <LazyQuestionImage 
+                                    imagePrompt={q.imagePrompt} 
+                                    questionText={q.question} 
+                                    initialImage={q.image} 
+                                  />
+                                </div>
                               </div>
-                            ))}
-                          </div>
-                          <div className="mt-4 ml-10 p-4 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-700 leading-relaxed">
-                            <p className="font-bold mb-1 flex items-center gap-2">
-                              <HelpCircle className="w-3 h-3" />
-                              Giải thích:
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingViewingIndex(i)}
+                                  className="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                                  title="Sửa nội dung câu hỏi, đáp án và đáp án đúng"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>Sửa</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteViewingQuestion(i)}
+                                  className="p-1.5 rounded-xl text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                  title="Xóa câu hỏi này"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 ml-0 sm:ml-10">
+                              {getOrderedOptionEntries(q.options).map(([key, value]) => (
+                                <div key={key} className={`p-3 rounded-xl border text-sm flex gap-3 ${key === correctKey ? 'bg-emerald-50 border-emerald-200 text-emerald-700 font-bold' : 'bg-stone-50 border-stone-100 text-stone-600'}`}>
+                                  <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} opacity-60 shrink-0`} />
+                                  <div className="flex-1 min-w-0">
+                                    <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                            <p className="mt-3 ml-0 sm:ml-10 text-xs font-bold text-emerald-700 flex items-center gap-1.5">
+                              <span>Đáp án đúng:</span>
+                              <span translate="no" aria-label={correctKey} className={`notranslate option-letter-${correctKey}`} />
                             </p>
-                            <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
+                            {q.explanation && q.explanation.trim() && (
+                              <div className="mt-3 ml-0 sm:ml-10 p-4 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-700 leading-relaxed">
+                                <p className="font-bold mb-1 flex items-center gap-2">
+                                  <HelpCircle className="w-3 h-3" />
+                                  Giải thích:
+                                </p>
+                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
+                              </div>
+                            )}
                           </div>
-                        </div>
+                        )}
                       </React.Fragment>
                     );
                   })}
+
+                  <button
+                    type="button"
+                    onClick={handleAddViewingQuestion}
+                    className="w-full py-3.5 rounded-2xl border-2 border-dashed border-stone-300 hover:border-emerald-400 hover:bg-emerald-50/40 text-stone-600 hover:text-emerald-700 text-sm font-bold flex items-center justify-center gap-2 transition-all cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Thêm câu hỏi mới vào đề thi
+                  </button>
                 </div>
               </div>
 
@@ -3281,6 +3624,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                 <div className="flex flex-wrap items-center gap-2">
                   {viewingQuizId && (
                     <button 
+                      type="button"
                       onClick={() => {
                         if (viewingQuizType === 'assignment') {
                           handleDeleteAssignment(viewingQuizId);
@@ -3288,9 +3632,9 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                           handleDeleteTemplate(viewingQuizId);
                         }
                       }}
-                      className="px-5 py-3 bg-rose-50 text-rose-600 font-bold rounded-xl hover:bg-rose-100 transition-all flex items-center gap-2 cursor-pointer"
+                      className="px-4 py-3 bg-rose-50 text-rose-600 font-bold rounded-xl hover:bg-rose-100 transition-all flex items-center gap-2 cursor-pointer text-sm"
                     >
-                      <Trash2 className="w-5 h-5" />
+                      <Trash2 className="w-4 h-4" />
                       Xóa đề thi này
                     </button>
                   )}
@@ -3306,27 +3650,38 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                       <button
                         type="button"
                         onClick={() => handleCopyShareLink(viewingShareId, viewingQuizTitle, undefined, 'exam')}
-                        className={`px-5 py-3 font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer ${
+                        className={`px-4 py-3 font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer text-sm ${
                           copiedTemplateId === viewingShareId
                             ? 'bg-emerald-600 text-white'
                             : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-200'
                         }`}
                       >
-                        {copiedTemplateId === viewingShareId ? <Check className="w-5 h-5" /> : <Share2 className="w-5 h-5" />}
+                        {copiedTemplateId === viewingShareId ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
                         {copiedTemplateId === viewingShareId ? 'Đã copy link chia sẻ' : 'Copy link chia sẻ'}
                       </button>
                     );
                   })()}
                 </div>
-                <button 
-                  onClick={() => {
-                    setViewingQuiz(null);
-                    setViewingQuizId(null);
-                  }}
-                  className="px-8 py-3 bg-stone-900 text-white font-bold rounded-xl hover:bg-stone-800 transition-all cursor-pointer"
-                >
-                  Đóng
-                </button>
+                <div className="flex items-center gap-2">
+                  {viewingQuizId && viewingQuizDirty && (
+                    <button
+                      type="button"
+                      disabled={isSavingViewingQuiz || editingViewingIndex !== null}
+                      onClick={handleSaveViewingQuizChanges}
+                      className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-300 text-white font-bold rounded-xl transition-all flex items-center gap-2 shadow-md cursor-pointer disabled:cursor-not-allowed text-sm"
+                    >
+                      {isSavingViewingQuiz ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                      {isSavingViewingQuiz ? 'Đang lưu...' : 'Lưu thay đổi'}
+                    </button>
+                  )}
+                  <button 
+                    type="button"
+                    onClick={closeQuizViewer}
+                    className="px-7 py-3 bg-stone-900 text-white font-bold rounded-xl hover:bg-stone-800 transition-all cursor-pointer text-sm"
+                  >
+                    Đóng
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>
