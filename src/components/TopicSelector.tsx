@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, Send, Sparkles, ChevronRight, Home, Languages } from 'lucide-react';
-import { Subject, PREDEFINED_TOPICS, UserProfile, ClassRoom, DEFAULT_USER_SCHOOL_YEAR, isTrangNguyenSubject } from '../types';
+import { Subject, PREDEFINED_TOPICS, UserProfile, ClassRoom, DEFAULT_USER_SCHOOL_YEAR, isTrangNguyenSubject, isVietnameseOrTrangNguyenSubject, VietnameseQuestionFormatId } from '../types';
 import { db } from '../firebase';
 import { doc, getDoc, collection, getDocs, query, where, onSnapshot } from 'firebase/firestore';
 import { getEffectiveCustomTopicsForStudent } from '../utils/classTopicsSync';
+import { VietnameseFormatSelector } from './VietnameseFormatSelector';
 
 interface TopicSelectorProps {
   subject: Subject;
@@ -12,7 +13,7 @@ interface TopicSelectorProps {
   selectedSchoolYear?: string;
   onBack: () => void;
   onHome?: () => void;
-  onStartQuiz: (topic: string, count: number, difficulty?: string, englishPercent?: number) => void;
+  onStartQuiz: (topic: string, count: number, difficulty?: string, englishPercent?: number, questionFormats?: VietnameseQuestionFormatId[]) => void;
 }
 
 export default function TopicSelector({ subject, userProfile, selectedSchoolYear, onBack, onHome, onStartQuiz }: TopicSelectorProps) {
@@ -24,9 +25,11 @@ export default function TopicSelector({ subject, userProfile, selectedSchoolYear
   const [classCustomTopics, setClassCustomTopics] = useState<string[]>([]);
   const [isLoadingCustom, setIsLoadingCustom] = useState(false);
   const [userResults, setUserResults] = useState<any[]>([]);
+  const [selectedQuestionFormats, setSelectedQuestionFormats] = useState<VietnameseQuestionFormatId[]>([]);
 
   const isEnglish = subject.startsWith('Tiếng Anh');
   const isTrangNguyen = isTrangNguyenSubject(subject);
+  const isVietnameseOrTn = isVietnameseOrTrangNguyenSubject(subject);
 
   const getEnglishTopics = (diff: string) => {
     switch (diff) {
@@ -113,7 +116,13 @@ export default function TopicSelector({ subject, userProfile, selectedSchoolYear
   const handleStart = () => {
     const topic = selectedTopic || customTopic;
     if (topic) {
-      onStartQuiz(topic, questionCount, difficulty, isEnglish ? 100 : isTrangNguyen ? 0 : englishPercent);
+      onStartQuiz(
+        topic,
+        questionCount,
+        difficulty,
+        isEnglish ? 100 : isTrangNguyen ? 0 : englishPercent,
+        isVietnameseOrTn && selectedQuestionFormats.length > 0 ? selectedQuestionFormats : undefined
+      );
     }
   };
 
@@ -363,6 +372,15 @@ export default function TopicSelector({ subject, userProfile, selectedSchoolYear
                 </div>
               </div>
             </section>
+          )}
+
+          {/* Vietnamese & Trạng Nguyên Tiếng Việt 20-format selector */}
+          {isVietnameseOrTn && (
+            <VietnameseFormatSelector
+              selectedFormats={selectedQuestionFormats}
+              onChange={setSelectedQuestionFormats}
+              accent={isTrangNguyen ? 'rose' : 'emerald'}
+            />
           )}
 
           {/* Start Button */}

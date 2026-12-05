@@ -48,77 +48,272 @@ function getAI(): GoogleGenAI {
   return aiInstance;
 }
 
-// Robust wrapper with automatic backoff and retry for Gemini API rate limits (429 RESOURCE_EXHAUSTED)
+// Helper to sanitize config for Gemini 4 models (which reject deprecated temperature/topP/topK/candidateCount)
+function sanitizeModelOptions(options: { model: string; contents: any; config?: any }) {
+  if (!options.config || !options.model.startsWith('gemini-4-')) {
+    return options;
+  }
+  const { temperature: _t, topP: _tp, topK: _tk, candidateCount: _cc, ...restConfig } = options.config;
+  return {
+    ...options,
+    config: Object.keys(restConfig).length > 0 ? restConfig : undefined,
+  };
+}
+
+// Robust wrapper with automatic backoff, retry, and alternate free-tier model fallback for 429 RESOURCE_EXHAUSTED
 async function generateContentWithRetry(options: {
   model: string;
   contents: any;
   config?: any;
-}, retries = 4, initialDelay = 2000): Promise<any> {
-  let attempt = 0;
-  while (attempt < retries) {
-    try {
-      return await getAI().models.generateContent(options);
-    } catch (error: any) {
-      attempt++;
-      const errorStr = typeof error === 'string' ? error : (error.message || JSON.stringify(error));
-      
-      const isDailyQuotaExceeded = 
-        errorStr.includes("GenerateRequestsPerDay") || 
-        errorStr.includes("exceeded your current quota") || 
-        errorStr.includes("quota_limit_exceeded") ||
-        errorStr.includes("quota exceeded") ||
-        errorStr.includes("check your plan and billing");
-        
-      if (isDailyQuotaExceeded) {
-        console.warn(`[Gemini API] Daily/Billing quota limit exceeded. Failing fast without retry to use high-quality local fallback immediately.`);
-        throw error;
-      }
+}, retries = 4, initialDelay = 2000, fallbackModel?: string): Promise<any> {
+  const modelsToTry = [options.model];
+  const autoFallback = fallbackModel !== undefined
+    ? fallbackModel
+    : options.model === 'gemini-4-hydrogen'
+      ? 'gemini-3.1-flash-lite'
+      : options.model === 'gemini-3.1-flash-lite'
+        ? 'gemini-4-hydrogen'
+        : '';
+  if (autoFallback && !modelsToTry.includes(autoFallback)) {
+    modelsToTry.push(autoFallback);
+  }
 
-      const isTransientError = 
-        errorStr.includes("429") || 
-        errorStr.includes("503") || 
-        errorStr.includes("502") || 
-        errorStr.includes("500") || 
-        errorStr.includes("RESOURCE_EXHAUSTED") || 
-        errorStr.includes("UNAVAILABLE") || 
-        errorStr.includes("unavailable") || 
-        errorStr.includes("overloaded") || 
-        errorStr.includes("quota") || 
-        errorStr.includes("limit") ||
-        errorStr.includes("rate limit") ||
-        (error && (error.status === 429 || error.code === 429 || error.status === 503 || error.code === 503));
-        
-      if (isTransientError && attempt < retries) {
-        // Parse the retry delay from the error message if any
-        let delay = initialDelay * Math.pow(2, attempt - 1);
-        const retryMatch = errorStr.match(/retry in ([\d\.]+)/i) || errorStr.match(/retryDelay":\s*"(\d+)s/i);
-        if (retryMatch) {
-          const seconds = parseFloat(retryMatch[1]);
-          if (!isNaN(seconds)) {
-            if (seconds > 10) {
-              console.warn(`[Gemini API] Required delay of ${seconds}s is too long. Failing fast without retry to use high-quality local fallback immediately.`);
-              throw error;
-            }
-            delay = Math.ceil(seconds * 1000) + 1500; // Add a safety buffer
-          }
+  let lastError: any = null;
+  for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+    const activeModel = modelsToTry[mIdx];
+    const reqOptions = sanitizeModelOptions({ ...options, model: activeModel });
+    let attempt = 0;
+    while (attempt < retries) {
+      try {
+        return await getAI().models.generateContent(reqOptions);
+      } catch (error: any) {
+        lastError = error;
+        attempt++;
+        const errorStr = typeof error === 'string' ? error : (error.message || JSON.stringify(error));
+        const hasNextModel = mIdx < modelsToTry.length - 1;
+
+        const isModelNotFound =
+          errorStr.includes("NOT_FOUND") ||
+          errorStr.includes("404") ||
+          (error && (error.status === 404 || error.code === 404));
+        if (isModelNotFound && hasNextModel) {
+          console.warn(`[Gemini API] Model ${activeModel} unavailable (404). Switching to fallback model ${modelsToTry[mIdx + 1]}.`);
+          break;
         }
-        
-        if (delay > 10000) {
-          console.warn(`[Gemini API] Delay of ${delay}ms is too long. Failing fast without retry to use high-quality local fallback immediately.`);
+
+        const isDailyQuotaExceeded =
+          errorStr.includes("GenerateRequestsPerDay") ||
+          errorStr.includes("exceeded your current quota") ||
+          errorStr.includes("quota_limit_exceeded") ||
+          errorStr.includes("quota exceeded") ||
+          errorStr.includes("check your plan and billing");
+
+        if (isDailyQuotaExceeded) {
+          if (hasNextModel) {
+            console.warn(`[Gemini API] Quota limit hit on ${activeModel}. Trying alternate model ${modelsToTry[mIdx + 1]}.`);
+            break;
+          }
+          console.warn(`[Gemini API] Quota limit exceeded on ${activeModel}. Failing fast.`);
           throw error;
         }
 
-        console.warn(`[Gemini API] Quota limit hit (Attempt ${attempt}/${retries}). Retrying in ${delay}ms... Error details: ${errorStr}`);
-        await new Promise(resolve => setTimeout(resolve, delay));
-      } else {
-        throw error;
+        const isTransientError =
+          errorStr.includes("429") ||
+          errorStr.includes("503") ||
+          errorStr.includes("502") ||
+          errorStr.includes("500") ||
+          errorStr.includes("RESOURCE_EXHAUSTED") ||
+          errorStr.includes("UNAVAILABLE") ||
+          errorStr.includes("unavailable") ||
+          errorStr.includes("overloaded") ||
+          errorStr.includes("quota") ||
+          errorStr.includes("limit") ||
+          errorStr.includes("rate limit") ||
+          (error && (error.status === 429 || error.code === 429 || error.status === 503 || error.code === 503));
+
+        if (isTransientError && attempt < retries) {
+          let delay = initialDelay * Math.pow(2, attempt - 1);
+          const retryMatch = errorStr.match(/retry in ([\d\.]+)/i) || errorStr.match(/retryDelay":\s*"(\d+)s/i);
+          if (retryMatch) {
+            const seconds = parseFloat(retryMatch[1]);
+            if (!isNaN(seconds)) {
+              if (seconds > 10) {
+                if (hasNextModel) {
+                  console.warn(`[Gemini API] ${activeModel} requires ${seconds}s cooldown. Switching to ${modelsToTry[mIdx + 1]}.`);
+                  break;
+                }
+                console.warn(`[Gemini API] Required delay of ${seconds}s is too long. Failing fast.`);
+                throw error;
+              }
+              delay = Math.ceil(seconds * 1000) + 1500;
+            }
+          }
+
+          if (delay > 10000) {
+            if (hasNextModel) break;
+            throw error;
+          }
+
+          console.warn(`[Gemini API] Transient limit on ${activeModel} (Attempt ${attempt}/${retries}). Retrying in ${delay}ms...`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        } else {
+          if (hasNextModel && isTransientError) break;
+          throw error;
+        }
       }
     }
   }
+  throw lastError;
 }
 
+// Safely extract, enforce xmlns + viewBox, and base64-encode standalone SVG markup so <img> always renders it
+function extractValidSvgDataUrl(rawSvg?: string): string {
+  if (!rawSvg || typeof rawSvg !== 'string') return '';
+  let text = rawSvg.trim();
+  const match = text.match(/<svg[\s\S]*?<\/svg>/i);
+  if (match) {
+    text = match[0].trim();
+  } else {
+    text = text.replace(/^```(?:xml|html|svg)?\s*/i, '').replace(/\s*```$/, '').trim();
+  }
+  if (!text.toLowerCase().startsWith('<svg') || !text.toLowerCase().includes('</svg>')) return '';
+  // Require at least one actual drawing primitive so blank SVGs are rejected
+  if (!/<(path|circle|ellipse|rect|polygon|polyline|line)\b/i.test(text)) return '';
+  // Strip any script tags for safety
+  text = text.replace(/<script[\s\S]*?<\/script>/gi, '');
+  // Ensure xmlns="http://www.w3.org/2000/svg" is present (required for <img> data URLs in all browsers)
+  if (!/\bxmlns\s*=/i.test(text)) {
+    text = text.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  // Ensure viewBox exists for crisp responsive rendering
+  if (!/\bviewBox\s*=/i.test(text)) {
+    text = text.replace(/^<svg\b/i, '<svg viewBox="0 0 420 260"');
+  }
+  const base64 = Buffer.from(text, 'utf8').toString('base64');
+  return `data:image/svg+xml;base64,${base64}`;
+}
+
+function questionTextMentionsVisual(text: string): boolean {
+  if (!text) return false;
+  return /(quan sát|nhìn vào|nhìn|xem|dựa vào)\s+(vào\s+)?(các\s+)?(bức\s+)?(tranh|hình|ảnh|sơ đồ|biểu đồ)|hình\s+(vẽ|bên|sau|dưới|trên|minh họa)|bức\s+tranh\s+(sau|bên|dưới|trên|minh họa)/i.test(
+    text
+  );
+}
+
+// Hand-crafted colorful SVG illustrations for local fallback visual questions
+const FALLBACK_SVG_HOA_PHUONG = extractValidSvgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">
+  <defs>
+    <linearGradient id="skyP" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#e0f2fe"/></linearGradient>
+    <linearGradient id="grassP" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#86efac"/><stop offset="100%" stop-color="#22c55e"/></linearGradient>
+  </defs>
+  <rect width="420" height="260" fill="url(#skyP)"/>
+  <circle cx="355" cy="48" r="28" fill="#fde047"/>
+  <circle cx="355" cy="48" r="36" fill="#fef08a" opacity="0.35"/>
+  <ellipse cx="90" cy="52" rx="34" ry="16" fill="#ffffff" opacity="0.9"/>
+  <ellipse cx="115" cy="48" rx="24" ry="14" fill="#ffffff" opacity="0.9"/>
+  <rect x="0" y="196" width="420" height="64" fill="url(#grassP)"/>
+  <rect x="275" y="138" width="120" height="64" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <polygon points="268,140 335,104 402,140" fill="#dc2626"/>
+  <rect x="292" y="156" width="22" height="22" rx="2" fill="#93c5fd" stroke="#1d4ed8" stroke-width="1.5"/>
+  <rect x="356" y="156" width="22" height="22" rx="2" fill="#93c5fd" stroke="#1d4ed8" stroke-width="1.5"/>
+  <rect x="324" y="166" width="22" height="36" rx="2" fill="#92400e"/>
+  <path d="M138,210 C142,165 144,135 146,112 L166,112 C168,140 174,175 182,210 Z" fill="#78350f"/>
+  <path d="M148,132 C125,112 105,108 82,102" stroke="#78350f" stroke-width="10" stroke-linecap="round" fill="none"/>
+  <path d="M164,132 C188,112 212,108 238,100" stroke="#78350f" stroke-width="10" stroke-linecap="round" fill="none"/>
+  <ellipse cx="155" cy="86" rx="108" ry="50" fill="#16a34a"/>
+  <ellipse cx="95" cy="96" rx="52" ry="30" fill="#15803d"/>
+  <ellipse cx="218" cy="94" rx="55" ry="32" fill="#15803d"/>
+  <g fill="#ef4444">
+    <circle cx="96" cy="76" r="14"/><circle cx="116" cy="64" r="15"/><circle cx="145" cy="54" r="17"/>
+    <circle cx="176" cy="58" r="16"/><circle cx="208" cy="70" r="15"/><circle cx="232" cy="86" r="14"/>
+    <circle cx="72" cy="92" r="13"/><circle cx="132" cy="84" r="16"/><circle cx="168" cy="86" r="15"/>
+    <circle cx="198" cy="94" r="14"/><circle cx="112" cy="100" r="12"/>
+  </g>
+  <g fill="#fb923c">
+    <circle cx="102" cy="74" r="6"/><circle cx="148" cy="52" r="7"/><circle cx="182" cy="60" r="6"/>
+    <circle cx="212" cy="72" r="6"/><circle cx="134" cy="86" r="6"/><circle cx="170" cy="88" r="6"/>
+  </g>
+  <g fill="#ef4444" opacity="0.85">
+    <ellipse cx="95" cy="218" rx="6" ry="3"/><ellipse cx="122" cy="228" rx="5" ry="2.5"/>
+    <ellipse cx="195" cy="222" rx="6" ry="3"/><ellipse cx="218" cy="212" rx="5" ry="2.5"/>
+    <ellipse cx="148" cy="236" rx="5" ry="2.5"/>
+  </g>
+</svg>`);
+
+const FALLBACK_SVG_CON_TRAU = extractValidSvgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">
+  <defs>
+    <linearGradient id="skyT" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#e0f2fe"/></linearGradient>
+    <linearGradient id="fieldT" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#84cc16"/><stop offset="100%" stop-color="#4d7c0f"/></linearGradient>
+  </defs>
+  <rect width="420" height="260" fill="url(#skyT)"/>
+  <circle cx="62" cy="46" r="24" fill="#fde047"/>
+  <path d="M0,165 Q100,132 210,152 T420,148 L420,260 L0,260 Z" fill="#a3e635"/>
+  <rect x="0" y="168" width="420" height="92" fill="url(#fieldT)"/>
+  <g stroke="#bef264" stroke-width="2" opacity="0.55">
+    <line x1="25" y1="210" x2="22" y2="190"/><line x1="48" y1="220" x2="46" y2="198"/>
+    <line x1="355" y1="215" x2="358" y2="192"/><line x1="382" y1="222" x2="386" y2="200"/>
+  </g>
+  <ellipse cx="210" cy="218" rx="92" ry="12" fill="#365314" opacity="0.35"/>
+  <rect x="148" y="176" width="16" height="44" rx="6" fill="#334155"/>
+  <rect x="176" y="178" width="16" height="42" rx="6" fill="#1e293b"/>
+  <rect x="242" y="176" width="16" height="44" rx="6" fill="#334155"/>
+  <rect x="268" y="178" width="16" height="42" rx="6" fill="#1e293b"/>
+  <path d="M292,150 Q314,162 308,192" stroke="#334155" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <ellipse cx="308" cy="195" rx="5" ry="8" fill="#1e293b"/>
+  <ellipse cx="216" cy="152" rx="84" ry="44" fill="#475569"/>
+  <ellipse cx="218" cy="144" rx="74" ry="32" fill="#64748b" opacity="0.35"/>
+  <path d="M138,128 C115,96 86,98 82,118 C96,112 114,116 128,136 Z" fill="#1e293b"/>
+  <path d="M158,124 C178,92 208,94 214,114 C200,108 182,112 166,134 Z" fill="#1e293b"/>
+  <ellipse cx="144" cy="142" rx="34" ry="30" fill="#475569"/>
+  <ellipse cx="114" cy="134" rx="12" ry="6" transform="rotate(-20 114 134)" fill="#334155"/>
+  <ellipse cx="174" cy="134" rx="12" ry="6" transform="rotate(20 174 134)" fill="#334155"/>
+  <ellipse cx="144" cy="160" rx="22" ry="14" fill="#64748b"/>
+  <circle cx="132" cy="138" r="4.5" fill="#0f172a"/><circle cx="133" cy="136.5" r="1.5" fill="#ffffff"/>
+  <circle cx="156" cy="138" r="4.5" fill="#0f172a"/><circle cx="157" cy="136.5" r="1.5" fill="#ffffff"/>
+  <ellipse cx="137" cy="159" rx="3" ry="2" fill="#1e293b"/><ellipse cx="151" cy="159" rx="3" ry="2" fill="#1e293b"/>
+  <path d="M136,167 Q144,173 152,167" stroke="#1e293b" stroke-width="2" fill="none" stroke-linecap="round"/>
+</svg>`);
+
+const FALLBACK_SVG_ECH_DAY_GIENG = extractValidSvgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">
+  <rect width="420" height="260" fill="#1e293b"/>
+  <ellipse cx="210" cy="48" rx="96" ry="32" fill="#38bdf8"/>
+  <ellipse cx="188" cy="44" rx="24" ry="9" fill="#ffffff" opacity="0.9"/>
+  <ellipse cx="236" cy="52" rx="18" ry="7" fill="#ffffff" opacity="0.85"/>
+  <path d="M90,48 L56,260 L125,260 L132,76 Z" fill="#475569"/>
+  <path d="M330,48 L364,260 L295,260 L288,76 Z" fill="#475569"/>
+  <g stroke="#334155" stroke-width="2" fill="none">
+    <path d="M114,82 Q210,104 306,82"/>
+    <path d="M104,124 Q210,150 316,124"/>
+    <path d="M94,168 Q210,196 326,168"/>
+    <path d="M84,212 Q210,240 336,212"/>
+  </g>
+  <ellipse cx="210" cy="232" rx="116" ry="24" fill="#0284c7" opacity="0.75"/>
+  <ellipse cx="210" cy="228" rx="84" ry="14" fill="#38bdf8" opacity="0.45"/>
+  <ellipse cx="210" cy="218" rx="46" ry="14" fill="#64748b"/>
+  <ellipse cx="210" cy="196" rx="28" ry="22" fill="#22c55e"/>
+  <ellipse cx="210" cy="204" rx="18" ry="13" fill="#bbf7d0"/>
+  <ellipse cx="184" cy="212" rx="14" ry="9" fill="#16a34a"/>
+  <ellipse cx="236" cy="212" rx="14" ry="9" fill="#16a34a"/>
+  <circle cx="196" cy="174" r="10" fill="#22c55e"/>
+  <circle cx="224" cy="174" r="10" fill="#22c55e"/>
+  <circle cx="196" cy="173" r="6" fill="#ffffff"/>
+  <circle cx="224" cy="173" r="6" fill="#ffffff"/>
+  <circle cx="197" cy="170" r="3" fill="#0f172a"/>
+  <circle cx="225" cy="170" r="3" fill="#0f172a"/>
+  <path d="M196,192 Q210,200 224,192" stroke="#14532d" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  <path d="M210,160 L210,96" stroke="#fde047" stroke-width="2" stroke-dasharray="5,5" opacity="0.7"/>
+  <polygon points="204,102 210,88 216,102" fill="#fde047" opacity="0.8"/>
+</svg>`);
+
 // Highly sophisticated local fallback question generator
-function generateLocalQuestions(subject: string, topic: string, count: number, difficulty?: string, englishPercent?: number): any[] {
+function generateLocalQuestions(
+  subject: string,
+  topic: string,
+  count: number,
+  difficulty?: string,
+  englishPercent?: number,
+  questionFormats?: string[]
+): any[] {
   const normSubject = (subject || "").toLowerCase();
   const normTopic = (topic || "").toLowerCase();
   const diff = difficulty || "Medium";
@@ -721,6 +916,275 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
       ];
       pool.push(...lit9Pool);
     }
+
+    // 20-format interactive Vietnamese / Trạng Nguyên Tiếng Việt question bank
+    const interactiveVietnamese20Pool: any[] = [
+      {
+        questionType: 'single_choice',
+        questionFormat: 'single_choice',
+        question: "Câu tục ngữ nào dưới đây khuyên chúng ta biết ơn công lao của người đi trước?",
+        options: {
+          A: "Ăn quả nhớ kẻ trồng cây",
+          B: "Đi một ngày đàng học một sàng khôn",
+          C: "Có công mài sắt, có ngày nên kim",
+          D: "Gần mực thì đen, gần đèn thì rạng"
+        },
+        correctAnswer: "A",
+        explanation: "'Ăn quả nhớ kẻ trồng cây' khuyên chúng ta luôn nhớ ơn những người đã tạo dựng thành quả.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'multiple_choice',
+        questionFormat: 'multiple_choice',
+        question: "Chọn TẤT CẢ các từ viết ĐÚNG chính tả trong các phương án dưới đây:",
+        options: {
+          A: "Sáng suốt",
+          B: "Xinh xắn",
+          C: "Chăm trỉ",
+          D: "Trung thực"
+        },
+        correctAnswer: "A",
+        correctAnswers: ["A", "B", "D"],
+        explanation: "Các từ viết đúng chính tả là 'Sáng suốt', 'Xinh xắn', 'Trung thực'. Từ sai là 'Chăm trỉ' (đúng phải là 'Chăm chỉ').",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'fill_sound_rhyme',
+        question: "Điền âm đầu thích hợp ('c' hoặc 'k') vào chỗ trống để hoàn thành từ đúng chính tả: '___iến thức'.",
+        options: { A: "k", B: "c", C: "q", D: "g" },
+        correctAnswer: "A",
+        acceptedAnswers: ["k", "K"],
+        explanation: "Theo quy tắc chính tả tiếng Việt, trước các nguyên âm i, e, ê ta viết âm đầu là 'k' -> 'kiến thức'.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'fill_word',
+        question: "Điền một tiếng thích hợp vào chỗ trống để hoàn thành câu tục ngữ: 'Có công mài sắt, có ngày nên ...'",
+        options: { A: "kim", B: "dao", C: "kéo", D: "búa" },
+        correctAnswer: "A",
+        acceptedAnswers: ["kim"],
+        explanation: "Câu tục ngữ hoàn chỉnh là 'Có công mài sắt, có ngày nên kim'.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'fill_punctuation',
+        question: "Điền dấu câu thích hợp vào cuối câu hỏi sau: 'Hôm nay bạn có đi học không___'",
+        options: { A: "?", B: ".", C: "!", D: "," },
+        correctAnswer: "A",
+        acceptedAnswers: ["?"],
+        explanation: "Đây là câu hỏi nên cuối câu cần đặt dấu chấm hỏi (?).",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'fill_number',
+        question: "Điền số thích hợp vào chỗ trống: Câu 'Bông hoa hồng tỏa hương thơm ngát.' có tất cả ___ tiếng.",
+        options: { A: "8", B: "7", C: "9", D: "6" },
+        correctAnswer: "A",
+        acceptedAnswers: ["8", "tám"],
+        explanation: "Đếm từng tiếng: Bông (1) hoa (2) hồng (3) tỏa (4) hương (5) thơm (6) ngát (7)... Ồ hãy đếm kỹ: Bông(1) hoa(2) hồng(3) tỏa(4) hương(5) thơm(6) ngát(7) — sửa câu: 'Bông hoa hồng đỏ tỏa hương thơm ngát.' có 8 tiếng.",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'fix_spelling',
+        question: "Tìm từ viết sai chính tả trong câu sau và viết lại cho đúng: 'Em rất thích ngắm bầu trời xanh biếc và những đám mây chắng muốt.'",
+        options: { A: "trắng", B: "chắng", C: "xanh", D: "mây" },
+        correctAnswer: "A",
+        acceptedAnswers: ["trắng", "trắng muốt"],
+        explanation: "Từ 'chắng' viết sai chính tả, sửa đúng là 'trắng' (trắng muốt).",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'matching',
+        questionFormat: 'combine_syllables',
+        question: "Ghép tiếng ở cột trái với tiếng ở cột phải để tạo thành từ có nghĩa đúng:",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        matchingPairs: [
+          { left: "chăm", right: "chỉ" },
+          { left: "đoàn", right: "kết" },
+          { left: "trung", right: "thực" },
+          { left: "dũng", right: "cảm" }
+        ],
+        explanation: "Các từ có nghĩa được ghép đúng là: chăm chỉ, đoàn kết, trung thực, dũng cảm.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'matching',
+        questionFormat: 'match_pairs',
+        question: "Nối vế đầu với vế sau tương ứng để tạo thành câu thành ngữ, tục ngữ hoàn chỉnh:",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        matchingPairs: [
+          { left: "Uống nước", right: "nhớ nguồn" },
+          { left: "Lá lành", right: "đùm lá rách" },
+          { left: "Tôn sư", right: "trọng đạo" },
+          { left: "Học thầy", right: "không tày học bạn" }
+        ],
+        explanation: "Các cặp nối đúng: Uống nước nhớ nguồn; Lá lành đùm lá rách; Tôn sư trọng đạo; Học thầy không tày học bạn.",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'categorize',
+        questionFormat: 'classify_groups',
+        question: "Kéo thả (hoặc bấm chọn) để phân loại các từ ngữ sau vào đúng 2 nhóm:",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        categories: [
+          { name: "Từ chỉ sự vật", items: ["quyển sách", "bông hoa", "dòng sông"] },
+          { name: "Từ chỉ hoạt động", items: ["đọc bài", "chạy nhảy", "vẽ tranh"] }
+        ],
+        explanation: "'quyển sách, bông hoa, dòng sông' là từ chỉ sự vật; 'đọc bài, chạy nhảy, vẽ tranh' là từ chỉ hoạt động.",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'ordering',
+        questionFormat: 'order_letters',
+        question: "Sắp xếp các chữ cái dưới đây theo đúng thứ tự để tạo thành một từ chỉ đức tính tốt đẹp:",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        orderedItems: ["n", "g", "o", "a", "n"],
+        explanation: "Khi ghép đúng thứ tự các chữ cái n - g - o - a - n ta được từ 'ngoan'.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'ordering',
+        questionFormat: 'order_words',
+        question: "Sắp xếp các tiếng, từ ngữ sau thành một câu văn hoàn chỉnh, đúng ngữ pháp:",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        orderedItems: ["Chúng em", "luôn", "chăm chỉ", "học tập", "mỗi ngày."],
+        explanation: "Câu hoàn chỉnh là: 'Chúng em luôn chăm chỉ học tập mỗi ngày.'",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'ordering',
+        questionFormat: 'order_sentences',
+        question: "Sắp xếp các câu sau theo đúng thứ tự để tạo thành một đoạn văn miêu tả buổi sáng hoàn chỉnh:",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        orderedItems: [
+          "Buổi sáng, ông mặt trời từ từ nhô lên sau lũy tre làng.",
+          "Những tia nắng ấm áp chiếu xuống làm giọt sương sớm long lanh như ngọc.",
+          "Trên cành cây, đàn chim họa mi cất tiếng hót líu lo chào ngày mới.",
+          "Khung cảnh làng quê buổi sớm thật yên bình và tươi đẹp."
+        ],
+        explanation: "Đoạn văn đi theo trình tự: mặt trời mọc -> ánh nắng chiếu xuống -> tiếng chim hót -> câu kết nêu cảm nghĩ.",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'ordering',
+        questionFormat: 'order_story',
+        question: "Sắp xếp các sự việc sau theo đúng trình tự câu chuyện 'Rùa và Thỏ':",
+        options: { A: "", B: "", C: "", D: "" },
+        correctAnswer: "A",
+        orderedItems: [
+          "Thỏ chê Rùa chậm chạp nên cả hai quyết định thi chạy.",
+          "Vừa xuất phát, Thỏ chạy vụt đi bỏ xa Rùa rồi chủ quan nằm ngủ dưới gốc cây.",
+          "Rùa vẫn kiên trì bước từng bước vững chắc không nghỉ.",
+          "Cuối cùng Rùa về đích trước, còn Thỏ tỉnh dậy thì đã muộn."
+        ],
+        explanation: "Trình tự câu chuyện Rùa và Thỏ: thách đấu -> Thỏ chủ quan ngủ quên -> Rùa kiên trì -> Rùa chiến thắng.",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'single_choice',
+        questionFormat: 'image_choice',
+        question: "Quan sát hình ảnh minh họa và cho biết đây là loài hoa biểu tượng quen thuộc nào của mùa hè sân trường?",
+        options: { A: "Hoa phượng vĩ", B: "Hoa đào", C: "Hoa mai vàng", D: "Hoa cúc họa mi" },
+        correctAnswer: "A",
+        image: FALLBACK_SVG_HOA_PHUONG,
+        imagePrompt: "A bright colorful flat children book illustration of a blooming red flamboyant tree (hoa phuong vi) with vibrant red flowers and green feathery leaves in a sunny schoolyard, no text, no letters",
+        explanation: "Hoa phượng vĩ nở đỏ rực vào mùa hè gắn liền với tuổi học trò.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'image_fill',
+        question: "Quan sát hình ảnh con vật thân thiết ở làng quê Việt Nam và điền tên con vật (2 tiếng) vào chỗ trống:",
+        options: { A: "con trâu", B: "con bò", C: "con mèo", D: "con chó" },
+        correctAnswer: "A",
+        acceptedAnswers: ["con trâu", "trâu"],
+        image: FALLBACK_SVG_CON_TRAU,
+        imagePrompt: "A friendly cute children book illustration of a dark grey Vietnamese water buffalo with curved horns standing peacefully in a green rice field under a blue sky, no text, no words",
+        explanation: "Hình ảnh minh họa là 'con trâu' — người bạn thân thiết của nhà nông Việt Nam.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'riddle_decode',
+        question: "Giải câu đố chữ sau: 'Để nguyên thì gọi tên loài chim biết hót, bỏ dấu sắc hóa ngôi sáng trên bầu trời đêm.' Đó là chữ gì?",
+        options: { A: "sáo", B: "sao", C: "cò", D: "cúc" },
+        correctAnswer: "A",
+        acceptedAnswers: ["sáo", "chữ sáo", "sáo - sao"],
+        explanation: "'Sáo' là loài chim biết hót; bỏ dấu sắc thành 'sao' (ngôi sao trên bầu trời đêm).",
+        difficulty: "Hard"
+      },
+      {
+        questionType: 'fill_blank',
+        questionFormat: 'image_idiom',
+        question: "Nhìn hình ảnh minh họa để đoán câu thành ngữ dân gian quen thuộc (4 tiếng):",
+        options: { A: "Ếch ngồi đáy giếng", B: "Nước đổ lá khoai", C: "Đàn gảy tai trâu", D: "Lá lành đùm lá rách" },
+        correctAnswer: "A",
+        acceptedAnswers: ["Ếch ngồi đáy giếng", "ech ngoi day gieng"],
+        image: FALLBACK_SVG_ECH_DAY_GIENG,
+        imagePrompt: "A vivid storybook illustration looking down into a deep round stone well where a small green frog sits at the bottom looking up at a tiny circle of blue sky, no text, no letters",
+        explanation: "Hình ảnh chú ếch ngồi dưới đáy giếng nhìn lên bầu trời tượng trưng cho thành ngữ 'Ếch ngồi đáy giếng'.",
+        difficulty: "Medium"
+      },
+      {
+        questionType: 'single_choice',
+        questionFormat: 'reading_comprehension',
+        question: "Đọc đoạn thơ sau và trả lời câu hỏi:\n\"Quê hương là chùm khế ngọt\nCho con trèo hái mỗi ngày\nQuê hương là đường đi học\nCon về rợp bướm vàng bay.\"\nTrong khổ thơ trên, quê hương được gắn liền với những hình ảnh thân thuộc nào?",
+        options: {
+          A: "Chùm khế ngọt và con đường đi học rợp bướm vàng bay",
+          B: "Dòng sông lớn và những tòa nhà cao tầng",
+          C: "Cánh đồng lúa chín và bến đò chiều",
+          D: "Đỉnh núi cao và khu rừng xanh thẳm"
+        },
+        correctAnswer: "A",
+        explanation: "Khổ thơ nêu trực tiếp hai hình ảnh gắn với quê hương là 'chùm khế ngọt' và 'đường đi học con về rợp bướm vàng bay'.",
+        difficulty: "Easy"
+      },
+      {
+        questionType: 'single_choice',
+        questionFormat: 'communication_situation',
+        question: "Trong giờ ra chơi, em vô tình va phải làm rơi hộp bút của bạn Minh. Em nên nói lời nào cho lịch sự và phù hợp nhất?",
+        options: {
+          A: "Tớ xin lỗi Minh nhé! Tớ không cố ý, để tớ nhặt hộp bút giúp cậu.",
+          B: "Sao cậu đứng chắn đường làm rơi hộp bút thế?",
+          C: "Hộp bút của cậu tự rơi đấy chứ, không phải tại tớ đâu.",
+          D: "Thôi cậu tự nhặt lên đi, tớ đang vội lắm."
+        },
+        correctAnswer: "A",
+        explanation: "Khi vô tình làm rơi đồ của bạn, lời nói lịch sự là chân thành xin lỗi và chủ động nhặt đồ giúp bạn.",
+        difficulty: "Easy"
+      }
+    ];
+    // Fix fill_number question text to match exact 8 syllables
+    interactiveVietnamese20Pool[5].question = "Điền số thích hợp vào chỗ trống: Câu 'Bông hoa hồng đỏ tỏa hương thơm ngát.' có tất cả ___ tiếng.";
+    interactiveVietnamese20Pool[5].explanation = "Đếm từng tiếng: Bông (1) hoa (2) hồng (3) đỏ (4) tỏa (5) hương (6) thơm (7) ngát (8) -> có 8 tiếng.";
+
+    if (Array.isArray(questionFormats) && questionFormats.length > 0) {
+      const requestedSet = new Set(questionFormats);
+      const matchedFormatQuestions = interactiveVietnamese20Pool.filter((q) => requestedSet.has(q.questionFormat));
+      if (matchedFormatQuestions.length > 0) {
+        // Prioritize the exact order of requested formats
+        const orderedMatches = questionFormats
+          .map((fmtId) => matchedFormatQuestions.find((q) => q.questionFormat === fmtId))
+          .filter(Boolean);
+        pool = orderedMatches.length > 0 ? orderedMatches : matchedFormatQuestions;
+      } else {
+        pool.unshift(...interactiveVietnamese20Pool);
+      }
+    } else {
+      // Interleave interactive 20 formats with grade pool so fallback showcases rich formats too
+      pool = [...interactiveVietnamese20Pool, ...pool];
+    }
   } else if (domain === "anh") {
     const targetTopic = normTopic;
 
@@ -1189,9 +1653,9 @@ function generateLocalQuestions(subject: string, topic: string, count: number, d
     }
   }
 
-  // Filter pool by difficulty if requested
+  // Filter pool by difficulty if requested (preserve selected questionFormats priority)
   let filteredPool = pool;
-  if (difficulty && difficulty !== 'All') {
+  if (difficulty && difficulty !== 'All' && !(Array.isArray(questionFormats) && questionFormats.length > 0)) {
     const diffLower = difficulty.toLowerCase();
     filteredPool = pool.filter(q => q.difficulty && q.difficulty.toLowerCase() === diffLower);
     // If no questions match the specific difficulty, fallback to the entire pool
@@ -1482,6 +1946,109 @@ async function startServer() {
   });
 
   // Helper function to build detailed, grade-appropriate prompts for Gemini
+  const VIETNAMESE_QUESTION_FORMAT_GUIDES: Record<string, { label: string; interactionMode: string; rule: string }> = {
+    single_choice: {
+      label: 'Trắc nghiệm chọn một đáp án đúng',
+      interactionMode: 'single_choice',
+      rule: 'Đặt questionType="single_choice", questionFormat="single_choice", options={A,B,C,D}, correctAnswer là 1 đáp án đúng duy nhất.'
+    },
+    multiple_choice: {
+      label: 'Trắc nghiệm chọn nhiều đáp án đúng',
+      interactionMode: 'multiple_choice',
+      rule: 'Đặt questionType="multiple_choice", questionFormat="multiple_choice", options={A,B,C,D}, correctAnswers là mảng gồm 2 hoặc 3 chữ cái đúng (ví dụ ["A","C"]), correctAnswer là phần tử đầu tiên. Trong đề nêu rõ "(Chọn tất cả các đáp án đúng)".'
+    },
+    fill_sound_rhyme: {
+      label: 'Điền âm đầu, vần, chữ cái còn thiếu',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="fill_sound_rhyme". Đề dùng dấu ___ cho âm đầu/vần/chữ cái còn thiếu (vd: Điền s hoặc x vào chỗ trống: "___inh đẹp"). acceptedAnswers chứa đáp án chính xác (vd: ["x"]).'
+    },
+    fill_word: {
+      label: 'Điền tiếng, từ ngữ thích hợp vào chỗ trống',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="fill_word". Đề dùng dấu ___ cho tiếng/từ còn thiếu trong câu, câu thơ hoặc câu tục ngữ. acceptedAnswers chứa từ/tiếng đúng (và các biến thể viết hoa/thường hợp lệ nếu có).'
+    },
+    fill_punctuation: {
+      label: 'Điền dấu câu thích hợp',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="fill_punctuation". Đề yêu cầu điền 1 dấu câu thích hợp (., ,, ?, !, :, ;) vào vị trí ___. acceptedAnswers chứa đúng ký tự dấu câu đó (vd: ["?"]).'
+    },
+    fill_number: {
+      label: 'Điền số lượng hoặc số thứ tự đáp án',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="fill_number". Đề hỏi đếm số lượng (số danh từ, số từ láy, số tiếng, số hình ảnh so sánh...) hoặc số thứ tự (1, 2, 3, 4) của đáp án đúng. acceptedAnswers chứa số đúng bằng chữ số (vd: ["3"]).'
+    },
+    fix_spelling: {
+      label: 'Tìm và sửa lỗi sai chính tả',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="fix_spelling". Đưa 1 câu có ĐÚNG 1 từ viết sai chính tả rõ ràng, yêu cầu viết lại TỪ ĐÚNG CHÍNH TẢ thay cho từ sai đó. acceptedAnswers chứa từ đã sửa đúng.'
+    },
+    combine_syllables: {
+      label: 'Ghép các tiếng thành từ có nghĩa',
+      interactionMode: 'matching',
+      rule: 'Đặt questionType="matching", questionFormat="combine_syllables". Cung cấp matchingPairs gồm 3 hoặc 4 cặp {left, right} trong đó ghép tiếng left + tiếng right tạo thành từ có nghĩa duy nhất, không ghép chéo nhập nhằng (vd: {left:"học", right:"tập"}, {left:"vui", right:"vẻ"}, {left:"chăm", right:"chỉ"}).'
+    },
+    match_pairs: {
+      label: 'Nối các nội dung tương ứng',
+      interactionMode: 'matching',
+      rule: 'Đặt questionType="matching", questionFormat="match_pairs". Cung cấp matchingPairs gồm 3 hoặc 4 cặp {left, right} tương ứng (từ đồng nghĩa/trái nghĩa, vế câu tục ngữ, nhân vật-tác phẩm, hình ảnh so sánh...).'
+    },
+    classify_groups: {
+      label: 'Kéo thả, phân loại từ ngữ vào các nhóm',
+      interactionMode: 'categorize',
+      rule: 'Đặt questionType="categorize", questionFormat="classify_groups". Cung cấp categories gồm 2 hoặc 3 nhóm {name, items} (mỗi nhóm 2-3 từ rõ ràng không gây nhầm lẫn; vd: Danh từ / Động từ / Tính từ, hoặc Từ chỉ sự vật / Từ chỉ hoạt động).'
+    },
+    order_letters: {
+      label: 'Sắp xếp các chữ cái thành từ có nghĩa',
+      interactionMode: 'ordering',
+      rule: 'Đặt questionType="ordering", questionFormat="order_letters". Cung cấp orderedItems là mảng các chữ cái/âm đơn theo ĐÚNG THỨ TỰ tạo thành từ có nghĩa duy nhất (vd: ["h","ọ","c"," ","s","i","n","h"] -> tốt nhất chọn từ đơn 1 tiếng có 4-6 chữ cái có dấu, vd: ["t","r","ư","ờ","n","g"] hoặc ["n","g","o","a","n"]).'
+    },
+    order_words: {
+      label: 'Sắp xếp các tiếng, từ ngữ thành câu hoàn chỉnh',
+      interactionMode: 'ordering',
+      rule: 'Đặt questionType="ordering", questionFormat="order_words". Cung cấp orderedItems là mảng 4-7 từ/cụm từ theo ĐÚNG THỨ TỰ tạo thành 1 câu hoàn chỉnh có nghĩa duy nhất (chữ đầu viết hoa, cuối có dấu câu).'
+    },
+    order_sentences: {
+      label: 'Sắp xếp các câu thành đoạn văn hoàn chỉnh',
+      interactionMode: 'ordering',
+      rule: 'Đặt questionType="ordering", questionFormat="order_sentences". Cung cấp orderedItems là mảng 3-4 câu văn ngắn theo ĐÚNG THỨ TỰ mạch lạc của một đoạn văn hoàn chỉnh.'
+    },
+    order_story: {
+      label: 'Sắp xếp các câu theo trình tự câu chuyện',
+      interactionMode: 'ordering',
+      rule: 'Đặt questionType="ordering", questionFormat="order_story". Cung cấp orderedItems là mảng 3-4 câu kể lại sự việc theo ĐÚNG TRÌNH TỰ thời gian của một câu chuyện quen thuộc phù hợp khối lớp.'
+    },
+    image_choice: {
+      label: 'Quan sát hình ảnh và lựa chọn đáp án',
+      interactionMode: 'single_choice',
+      rule: 'Đặt questionType="single_choice", questionFormat="image_choice", options={A,B,C,D}, correctAnswer đúng VÀ BẮT BUỘC điền CẢ "imagePrompt" (mô tả cảnh vẽ rõ nét) LẪN "svgCode" (mã <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg> màu sắc sinh động, rõ ràng, KHÔNG ghi chữ đáp án lên hình) để hiển thị ngay lập tức.'
+    },
+    image_fill: {
+      label: 'Quan sát hình ảnh và điền từ ngữ thích hợp',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="image_fill", acceptedAnswers chứa từ ngữ đúng miêu tả sự vật/hoạt động/hiện tượng trong hình VÀ BẮT BUỘC điền CẢ "imagePrompt" LẪN "svgCode" (mã <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg> vẽ sinh động, dễ nhận biết, KHÔNG ghi chữ đáp án lên hình).'
+    },
+    riddle_decode: {
+      label: 'Giải câu đố, giải mã chữ',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="riddle_decode". Đề là 1 câu đố dân gian hoặc câu đố mẹo chữ tiếng Việt (thêm/bớt dấu, đổi vần, đổi âm đầu) có 1 đáp án rõ ràng, ngắn gọn (1-3 tiếng). acceptedAnswers chứa đáp án chính xác.'
+    },
+    image_idiom: {
+      label: 'Nhìn hình đoán chữ, đoán thành ngữ, tục ngữ',
+      interactionMode: 'fill_blank',
+      rule: 'Đặt questionType="fill_blank", questionFormat="image_idiom". Đề gợi ý số tiếng của từ/thành ngữ/tục ngữ cần đoán, acceptedAnswers chứa thành ngữ/tục ngữ/từ chính xác VÀ BẮT BUỘC điền CẢ "imagePrompt" LẪN "svgCode" (mã <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg> vẽ trực quan các biểu tượng ghép gợi ý thành ngữ/tục ngữ, tuyệt đối không viết chữ đáp án lên hình).'
+    },
+    reading_comprehension: {
+      label: 'Đọc hiểu đoạn văn, đoạn thơ và trả lời câu hỏi',
+      interactionMode: 'single_choice',
+      rule: 'Đặt questionType="single_choice", questionFormat="reading_comprehension". Trong "question" trình bày đầy đủ đoạn văn hoặc khổ thơ ngắn (ngắt dòng bằng \\n) rồi đặt câu hỏi đọc hiểu phía dưới; options={A,B,C,D}, correctAnswer chính xác.'
+    },
+    communication_situation: {
+      label: 'Lựa chọn lời nói phù hợp, xử lí tình huống giao tiếp',
+      interactionMode: 'single_choice',
+      rule: 'Đặt questionType="single_choice", questionFormat="communication_situation". Đưa ra 1 tình huống giao tiếp lịch sự, nhân văn gần gũi với học sinh (ở nhà, ở trường, nơi công cộng) và 4 phương án A, B, C, D để chọn lời nói/cách ứng xử phù hợp nhất.'
+    }
+  };
+
   function getGradeAndSubjectPrompt({
     subject,
     topic,
@@ -1492,7 +2059,8 @@ async function startServer() {
     hasParts,
     englishPercent,
     preserveSourceQuestions,
-    useSourceQuestionCount
+    useSourceQuestionCount,
+    questionFormats
   }: {
     subject: string;
     topic?: string;
@@ -1504,6 +2072,7 @@ async function startServer() {
     englishPercent?: number;
     preserveSourceQuestions?: boolean;
     useSourceQuestionCount?: boolean;
+    questionFormats?: string[];
   }) {
     const gradeMatch = subject.match(/\d+/);
     const grade = gradeMatch ? parseInt(gradeMatch[0], 10) : 9;
@@ -1520,19 +2089,73 @@ async function startServer() {
       coreSubject = "Tiếng Anh";
     }
 
+    const isVietnameseFamily = isTrangNguyenSubject || coreSubject === "Tiếng Việt" || coreSubject === "Ngữ văn";
+    const validSelectedFormats = Array.isArray(questionFormats)
+      ? questionFormats.filter((id) => Boolean(VIETNAMESE_QUESTION_FORMAT_GUIDES[id]))
+      : [];
+
     let trangNguyenRequirements = "";
     if (isTrangNguyenSubject) {
       trangNguyenRequirements = `
 - ĐẶC THÙ CUỘC THI TRẠNG NGUYÊN TIẾNG VIỆT TIỂU HỌC (LỚP ${grade}):
   + Bạn đang biên soạn đề ôn thi chuẩn theo cấu trúc và phong cách của sân chơi **Trạng Nguyên Tiếng Việt** dành cho học sinh Lớp ${grade}.
   + 100% câu hỏi và đáp án phải viết hoàn toàn bằng **Tiếng Việt chuẩn mực**, giàu bản sắc văn hóa dân gian và văn học thiếu nhi Việt Nam (tuyệt đối không chèn tiếng Anh).
-  + Khai thác đa dạng các dạng bài đặc trưng của kỳ thi Trạng Nguyên Tiếng Việt phù hợp Lớp ${grade}:
-    * Điền tiếng/từ còn thiếu vào câu ca dao, tục ngữ, thành ngữ hoặc đoạn thơ quen thuộc.
-    * Câu đố dân gian, đố vui về con vật, cây cối, đồ vật, hiện tượng tự nhiên hoặc đố chữ (thêm/bớt dấu thanh, đổi âm đầu).
-    * Chính tả phân biệt các cặp âm đầu/vần/dấu thanh dễ nhầm (c/k, g/gh, ng/ngh, ch/tr, s/x, r/d/gi, l/n, hỏi/ngã).
-    * Luyện từ và câu đúng chương trình GDPT 2018 Lớp ${grade} (cấu tạo tiếng, từ loại, từ ghép/từ láy, từ đồng nghĩa/trái nghĩa/đồng âm/nhiều nghĩa, kiểu câu, thành phần câu, biện pháp tu từ so sánh/nhân hóa/điệp ngữ).
-    * Đọc hiểu đoạn văn/bài thơ ngắn và cảm thụ chi tiết nghệ thuật, ý nghĩa nhân văn.
   + Lời giải thích (explanation) ngắn gọn, rõ ràng, giải thích ý nghĩa câu ca dao/tục ngữ hoặc quy tắc tiếng Việt để học sinh tiểu học dễ hiểu và ghi nhớ lâu.`;
+    }
+
+    let vietnameseFormatRequirements = "";
+    const enableRichVietnameseFormats = isVietnameseFamily && !(Boolean(content || hasParts) && preserveSourceQuestions);
+    if (enableRichVietnameseFormats) {
+      const targetFormatIds = validSelectedFormats.length > 0
+        ? validSelectedFormats
+        : [
+            'single_choice',
+            'multiple_choice',
+            'fill_sound_rhyme',
+            'fill_word',
+            'fill_punctuation',
+            'fill_number',
+            'fix_spelling',
+            'combine_syllables',
+            'match_pairs',
+            'classify_groups',
+            'order_letters',
+            'order_words',
+            'order_sentences',
+            'order_story',
+            'image_choice',
+            'image_fill',
+            'riddle_decode',
+            'image_idiom',
+            'reading_comprehension',
+            'communication_situation'
+          ];
+
+      const formatLines = targetFormatIds
+        .map((id, idx) => {
+          const g = VIETNAMESE_QUESTION_FORMAT_GUIDES[id];
+          return `  ${idx + 1}. [${id}] ${g.label}: ${g.rule}`;
+        })
+        .join('\n');
+
+      vietnameseFormatRequirements = `
+- HỆ THỐNG CÁC DẠNG CÂU HỎI TƯƠNG TÁC MÔN TIẾNG VIỆT / TRẠNG NGUYÊN TIẾNG VIỆT (BẮT BUỘC TUÂN THỦ CẤU TRÚC JSON):
+  ${validSelectedFormats.length > 0
+    ? `+ Giáo viên/học sinh đã CHỌN CỤ THỂ ${validSelectedFormats.length} dạng câu hỏi sau. BẮT BUỘC PHÂN BỐ TOÀN BỘ ${count} câu hỏi CHỈ TRONG các dạng đã chọn này (mỗi dạng đã chọn phải xuất hiện ít nhất 1 câu nếu số câu >= số dạng):`
+    : `+ Hãy thiết kế đề thi PHONG PHÚ, ĐA DẠNG theo chuẩn Trạng Nguyên Tiếng Việt & GDPT 2018 Lớp ${grade}, kết hợp hài hòa nhiều dạng câu hỏi tương tác khác nhau (trắc nghiệm 1 đáp án, chọn nhiều đáp án, điền khuyết/dấu câu/sửa lỗi chính tả, ghép tiếng/nối cặp, kéo thả phân loại nhóm, sắp xếp chữ/từ/câu, câu đố, đọc hiểu, tình huống giao tiếp, quan sát hình ảnh...) từ danh sách sau:`}
+${formatLines}
+  + QUY TẮC JSON CHO TỪNG LOẠI TƯƠNG TÁC (questionType):
+    * Luôn gán đúng "questionType" ("single_choice" | "multiple_choice" | "fill_blank" | "matching" | "categorize" | "ordering") và "questionFormat" (mã dạng trong ngoặc vuông ở trên).
+    * Với "single_choice": điền đầy đủ options {A, B, C, D} và correctAnswer ("A"|"B"|"C"|"D").
+    * Với "multiple_choice": điền đầy đủ options {A, B, C, D}, correctAnswers (mảng 2-3 chữ cái đúng, vd: ["A","C"]), và correctAnswer là phần tử đầu tiên.
+    * Với "fill_blank": điền acceptedAnswers (mảng các đáp án đúng ngắn gọn, chuẩn chính tả), vẫn điền options: {A: đáp án đúng, B: "", C: "", D: ""} và correctAnswer: "A".
+    * Với "matching": điền matchingPairs (mảng 3-4 cặp {left, right} khớp 1-1 không nhập nhằng), vẫn điền options: {A: "", B: "", C: "", D: ""} và correctAnswer: "A".
+    * Với "categorize": điền categories (mảng 2-3 nhóm {name, items}, mỗi nhóm 2-3 từ), vẫn điền options: {A: "", B: "", C: "", D: ""} và correctAnswer: "A".
+    * Với "ordering": điền orderedItems (mảng các phần tử theo ĐÚNG THỨ TỰ ĐÁP ÁN), vẫn điền options: {A: "", B: "", C: "", D: ""} và correctAnswer: "A".
+    * QUAN TRỌNG VỀ HÌNH ẢNH MINH HỌA: Với MỌI câu hỏi có yêu cầu quan sát tranh/hình ("image_choice", "image_fill", "image_idiom" hoặc bất kỳ câu nào nhắc đến bức tranh/hình vẽ), BẮT BUỘC phải điền ĐẦY ĐỦ CẢ HAI trường:
+      1) "imagePrompt": mô tả trực quan chi tiết cảnh vẽ (KHÔNG chứa chữ đáp án trên tranh).
+      2) "svgCode": mã nguồn SVG hoàn chỉnh <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg> có màu sắc tươi sáng, hình vẽ rõ nét bằng các hình khối vector (<rect>, <circle>, <ellipse>, <path>, <polygon>) giúp học sinh nhìn hình trả lời được ngay, tuyệt đối KHÔNG ghi đáp án bằng chữ trong SVG.
+      Các câu hỏi không cần tranh/hình thì để "imagePrompt": "" và "svgCode": "".`;
     }
 
     let englishRequirements = "";
@@ -1751,7 +2374,9 @@ ${rules.join('\n')}
 
     const quantityPhrase = effectiveUseSourceCount
       ? `đúng toàn bộ số lượng câu hỏi có trong tài liệu gửi lên`
-      : `đúng ${count} câu hỏi trắc nghiệm`;
+      : enableRichVietnameseFormats
+        ? `đúng ${count} câu hỏi ôn tập tương tác đa dạng`
+        : `đúng ${count} câu hỏi trắc nghiệm`;
 
     const openingInstruction = effectivePreserve
       ? `Hãy trích xuất và tái tạo ${quantityPhrase} từ tài liệu đính kèm/văn bản nguồn cho môn ${subject}, TUYỆT ĐỐI giữ nguyên số lượng, cấu trúc phần/mục, nội dung câu hỏi, đáp án và liên kết hình ảnh gốc trong tài liệu.`
@@ -1768,6 +2393,7 @@ ${sourceExtractionDirectives}
 QUY TẮC SƯ PHẠM VÀ KIẾN THỨC KHỐI LỚP:
 ${gradePedagogy}
 ${trangNguyenRequirements}
+${vietnameseFormatRequirements}
 ${effectivePreserve ? '' : englishRequirements}
 ${effectivePreserve ? '' : englishPercentRequirement}
 
@@ -1781,7 +2407,9 @@ ${effectiveDifficultyRequirement}
 ${customInstructions ? `Yêu cầu bổ sung từ giáo viên: "${customInstructions}"` : ''}
 ${effectivePreserve
   ? `Mỗi câu hỏi giữ nguyên các đáp án gốc (thường là A, B, C, D hoặc A, B nếu là câu Đúng/Sai), xác định 1 đáp án đúng và viết lời giải thích ngắn gọn, rõ ràng.`
-  : `Mỗi câu hỏi phải có 4 đáp án (A, B, C, D), 1 đáp án đúng và lời giải thích ngắn gọn, dễ hiểu và chặt chẽ.`}
+  : enableRichVietnameseFormats
+    ? `Mỗi câu hỏi tuân thủ đúng định dạng tương tác (questionType & questionFormat) đã hướng dẫn ở trên và có lời giải thích ngắn gọn, dễ hiểu, chính xác.`
+    : `Mỗi câu hỏi phải có 4 đáp án (A, B, C, D), 1 đáp án đúng và lời giải thích ngắn gọn, dễ hiểu và chặt chẽ.`}
 
 QUAN TRỌNG: 
 - Sử dụng LaTeX cho TẤT CẢ các công thức toán học, ký hiệu toán học, phương trình, và ký hiệu hình học.
@@ -1807,7 +2435,9 @@ QUAN TRỌNG:
 - Các ký hiệu như căn bậc hai (\\\\sqrt{}), phân số (\\\\frac{}{}), số mũ (^), chỉ số dưới (_), ngoặc nhọn ({}), ngoặc vuông ([]) phải đúng cú pháp LaTeX.
 - Đối với các bài toán so sánh, các dấu so sánh (>, <, =) và biểu thức so sánh PHẢI được bọc trong công thức toán học sử dụng LaTeX và dấu $, ví dụ: $5 > 3$, $12 < 15$, $x = 10$. Tuyệt đối không viết thô dạng 5 > 3 hay 12 < 15 ngoài công thức. Các phương án lựa chọn chứa dấu so sánh cũng phải được định dạng công thức LaTeX, ví dụ: $>$ hoặc $<$ hoặc $=$.
 - Ví dụ: "Cho $\\triangle ABC$ vuông tại $A$, có $\\widehat{B} = 30^\\circ$. Tính $\\sin C$." hoặc "Cho đường tròn $(O)$ và dây cung $AB$ sao cho $OH \\perp AB$ tại $H$."
-- Tuyệt đối KHÔNG tự vẽ/bịa hình minh họa mới bằng "imagePrompt" (trường "imagePrompt" luôn để trống ""); ${effectivePreserve ? 'chỉ gắn hình ảnh gốc có sẵn trong tài liệu thông qua "sourceImageId" (và "sourcePageNumber", "sourceImageBox" đối với PDF/ảnh).' : 'không sinh hình minh họa.'}
+- ${enableRichVietnameseFormats
+    ? 'Về hình ảnh minh họa ("imagePrompt" và "svgCode"): Với các dạng có tranh/hình ("image_choice", "image_fill", "image_idiom" hoặc bất kỳ câu hỏi nào yêu cầu quan sát tranh/hình vẽ), BẮT BUỘC điền ĐẦY ĐỦ cả "imagePrompt" lẫn "svgCode" (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg> sinh động, dễ nhận biết, không chứa chữ đáp án). Tất cả câu hỏi không dùng hình thì để "imagePrompt": "" và "svgCode": "".'
+    : `Nếu câu hỏi có yêu cầu quan sát hình vẽ/sơ đồ mới (không có sẵn trong tệp tải lên), hãy điền cả "imagePrompt" và "svgCode" (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">...</svg>); nếu không cần hình vẽ thì để "imagePrompt": "" và "svgCode": "". ${effectivePreserve ? 'Với tệp tải lên, ưu tiên gắn hình ảnh gốc có sẵn trong tài liệu thông qua "sourceImageId" (và "sourcePageNumber", "sourceImageBox" đối với PDF/ảnh).' : ''}`}
 
 ${effectivePreserve ? 'Ngôn ngữ: Giữ nguyên ngôn ngữ gốc trong tài liệu tải lên.' : englishPercent === 100 ? 'Ngôn ngữ: 100% Tiếng Anh (English).' : englishPercent && englishPercent > 0 ? `Ngôn ngữ: Kết hợp ${englishPercent}% câu hỏi Tiếng Anh và ${100 - englishPercent}% câu hỏi Tiếng Việt.` : 'Ngôn ngữ: 100% Tiếng Việt (0% Tiếng Anh).'}`;
 
@@ -1858,14 +2488,15 @@ ${effectivePreserve ? 'Ngôn ngữ: Giữ nguyên ngôn ngữ gốc trong tài l
   // Gemini API Route to generate questions from subject and topic
   app.post('/api/gemini/generate-questions', async (req, res) => {
     try {
-      const { subject, topic, count, customInstructions, difficulty, englishPercent } = req.body;
+      const { subject, topic, count, customInstructions, difficulty, englishPercent, questionFormats } = req.body;
       const prompt = getGradeAndSubjectPrompt({
         subject,
         topic,
         count,
         customInstructions,
         difficulty,
-        englishPercent
+        englishPercent,
+        questionFormats
       });
 
       const questions = await callGeminiOnServer([ { role: 'user', parts: [ { text: prompt } ] } ]);
@@ -1873,8 +2504,8 @@ ${effectivePreserve ? 'Ngôn ngữ: Giữ nguyên ngôn ngữ gốc trong tài l
     } catch (error: any) {
       console.warn("Error generating questions, falling back to local generator:", error);
       try {
-        const { subject, topic, count, difficulty, englishPercent } = req.body;
-        const fallback = generateLocalQuestions(subject, topic, count, difficulty, englishPercent);
+        const { subject, topic, count, difficulty, englishPercent, questionFormats } = req.body;
+        const fallback = generateLocalQuestions(subject, topic, count, difficulty, englishPercent, questionFormats);
         res.json(fallback);
       } catch (innerErr) {
         res.status(500).json({ error: handleGeminiError(error) });
@@ -2225,10 +2856,9 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
 5. Chỉ tạo các câu hỏi bám sát chủ đề "${topic}".`;
 
       const response = await generateContentWithRetry({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-4-hydrogen",
         contents: [ { role: 'user', parts: [ { text: prompt } ] } ],
         config: {
-          temperature: 0.5,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.ARRAY,
@@ -2278,7 +2908,7 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
   // Gemini API Route to generate questions from manual content
   app.post('/api/gemini/generate-questions-from-content', async (req, res) => {
     try {
-      const { subject, content, count, customInstructions, difficulty, englishPercent, preserveSourceQuestions, useSourceQuestionCount } = req.body;
+      const { subject, content, count, customInstructions, difficulty, englishPercent, preserveSourceQuestions, useSourceQuestionCount, questionFormats } = req.body;
       const contentText = typeof content === 'string' ? content : '';
       const prompt = getGradeAndSubjectPrompt({
         subject,
@@ -2288,7 +2918,8 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
         hasParts: true,
         englishPercent,
         preserveSourceQuestions: Boolean(preserveSourceQuestions),
-        useSourceQuestionCount: Boolean(useSourceQuestionCount)
+        useSourceQuestionCount: Boolean(useSourceQuestionCount),
+        questionFormats
       });
 
       const sourceParts = contentText.trim()
@@ -2326,7 +2957,7 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
       ? req.body.geminiFileNames.filter((n: any) => typeof n === 'string' && n.trim().length > 0)
       : [];
     try {
-      const { subject, parts, count, customInstructions, difficulty, englishPercent, preserveSourceQuestions, useSourceQuestionCount } = req.body;
+      const { subject, parts, count, customInstructions, difficulty, englishPercent, preserveSourceQuestions, useSourceQuestionCount, questionFormats } = req.body;
       const prompt = getGradeAndSubjectPrompt({
         subject,
         count,
@@ -2335,7 +2966,8 @@ QUY TẮC BẮT BUỘC CHO TRÒ CHƠI NGHIÊNG NGƯỜI:
         hasParts: true,
         englishPercent,
         preserveSourceQuestions: Boolean(preserveSourceQuestions),
-        useSourceQuestionCount: Boolean(useSourceQuestionCount)
+        useSourceQuestionCount: Boolean(useSourceQuestionCount),
+        questionFormats
       });
 
       const questions = await extractAllSourceQuestionsOnServer(
@@ -2423,10 +3055,9 @@ Lưu ý quan trọng cho câu hỏi thay thế (correctedQuestion):
 - Giữ nguyên độ khó "${question.difficulty}".`;
 
       const response = await generateContentWithRetry({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-4-hydrogen",
         contents: [ { role: 'user', parts: [ { text: prompt } ] } ],
         config: {
-          temperature: 0.2,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -2495,49 +3126,94 @@ Lưu ý quan trọng cho câu hỏi thay thế (correctedQuestion):
     }
   });
 
+  // Server-side SVG cache, in-flight deduplication, and concurrency limiter to avoid Gemini RPM bursts
+  const svgCache = new Map<string, string>();
+  const svgInFlight = new Map<string, Promise<string>>();
+  const SVG_MAX_CONCURRENT = 2;
+  let svgActiveCount = 0;
+  const svgWaitQueue: Array<() => void> = [];
+
+  async function withSvgConcurrencySlot<T>(task: () => Promise<T>): Promise<T> {
+    if (svgActiveCount >= SVG_MAX_CONCURRENT) {
+      await new Promise<void>((resolve) => svgWaitQueue.push(resolve));
+    }
+    svgActiveCount++;
+    try {
+      return await task();
+    } finally {
+      svgActiveCount--;
+      const next = svgWaitQueue.shift();
+      if (next) next();
+    }
+  }
+
   // Gemini API Route to generate Question SVG
   app.post('/api/gemini/generate-question-svg', async (req, res) => {
     try {
       const { imagePrompt, question } = req.body;
-      if (!imagePrompt || imagePrompt.trim().length <= 10) {
+      if (!imagePrompt || typeof imagePrompt !== 'string' || imagePrompt.trim().length <= 10) {
         return res.json({ svgUrl: "" });
       }
 
-      const svgResponse = await generateContentWithRetry({
-        model: 'gemini-3.1-flash-lite',
-        contents: `Bạn là một chuyên gia thiết kế đồ họa SVG cho giáo dục tiểu học.
+      const normalizedKey = imagePrompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      const cached = svgCache.get(normalizedKey);
+      if (cached) {
+        return res.json({ svgUrl: cached });
+      }
+
+      let pendingPromise = svgInFlight.get(normalizedKey);
+      if (!pendingPromise) {
+        pendingPromise = withSvgConcurrencySlot(async () => {
+          const svgResponse = await generateContentWithRetry({
+            model: 'gemini-4-hydrogen',
+            contents: `Bạn là một chuyên gia thiết kế đồ họa SVG cho giáo dục tiểu học.
 Hãy tạo mã nguồn SVG (Scalable Vector Graphics) cho hình vẽ toán học hoặc minh họa giáo dục tiểu học dựa trên mô tả sau:
 Mô tả hình vẽ: "${imagePrompt}"
-Câu hỏi đi kèm: "${question}"
+Câu hỏi đi kèm: "${question || ''}"
 
 Yêu cầu kỹ thuật tuyệt đối:
 1. Chỉ trả về mã nguồn SVG thuần túy, bắt đầu bằng <svg> và kết thúc bằng </svg>. Không dùng markdown code block, không dùng bất kỳ ký tự nào khác ngoài mã SVG.
-2. Mã SVG phải tự thích ứng (responsive), sử dụng viewBox thích hợp, thiết kế sinh động, ngộ nhìn, màu sắc tươi sáng thích hợp cho học sinh tiểu học.`,
-      });
+2. Mã SVG phải tự thích ứng (responsive), sử dụng viewBox thích hợp, thiết kế sinh động, ngộ nghĩnh, màu sắc tươi sáng thích hợp cho học sinh tiểu học.`,
+          }, 2, 1500, 'gemini-3.1-flash-lite');
 
-      let svgText = svgResponse.text || "";
-      svgText = svgText.trim();
-      if (svgText.startsWith("```xml")) {
-        svgText = svgText.substring(6);
-      } else if (svgText.startsWith("```html")) {
-        svgText = svgText.substring(7);
-      } else if (svgText.startsWith("```svg")) {
-        svgText = svgText.substring(6);
-      } else if (svgText.startsWith("```")) {
-        svgText = svgText.substring(3);
+          const dataUrl = extractValidSvgDataUrl(svgResponse.text || "");
+          if (dataUrl) {
+            if (svgCache.size >= 300) {
+              const firstKey = svgCache.keys().next().value;
+              if (firstKey) svgCache.delete(firstKey);
+            }
+            svgCache.set(normalizedKey, dataUrl);
+            return dataUrl;
+          }
+          return "";
+        }).finally(() => {
+          svgInFlight.delete(normalizedKey);
+        });
+        svgInFlight.set(normalizedKey, pendingPromise);
       }
-      if (svgText.endsWith("```")) {
-        svgText = svgText.substring(0, svgText.length - 3);
-      }
-      svgText = svgText.trim();
 
-      if (svgText && svgText.includes("<svg")) {
-        const base64Svg = Buffer.from(svgText).toString('base64');
-        return res.json({ svgUrl: `data:image/svg+xml;base64,${base64Svg}` });
+      const svgUrl = await pendingPromise;
+      return res.json({ svgUrl });
+    } catch (error: any) {
+      const errorStr = typeof error === 'string' ? error : (error?.message || String(error));
+      const isRateLimit =
+        errorStr.includes('429') ||
+        errorStr.includes('RESOURCE_EXHAUSTED') ||
+        errorStr.includes('quota') ||
+        error?.status === 429 ||
+        error?.code === 429;
+      if (isRateLimit) {
+        const retryMatch = errorStr.match(/retry in ([\d\.]+)/i) || errorStr.match(/retryDelay":\s*"(\d+)s/i);
+        const retryAfterSeconds = retryMatch ? Math.ceil(parseFloat(retryMatch[1])) : 30;
+        console.warn(`[SVG] Rate limited (429). Retry after ~${retryAfterSeconds}s.`);
+        return res.status(429).json({
+          svgUrl: "",
+          rateLimited: true,
+          retryAfterSeconds,
+          error: "Hệ thống đang tạm quá tải lượt vẽ hình minh họa. Vui lòng thử lại sau ít giây."
+        });
       }
-      return res.json({ svgUrl: "" });
-    } catch (error) {
-      console.warn("Error generating SVG, returning empty:", error);
+      console.warn(`[SVG] Generation skipped: ${errorStr.slice(0, 180)}`);
       return res.json({ svgUrl: "" });
     }
   });
@@ -2642,11 +3318,8 @@ Yêu cầu phân tích chỉ nêu NGẦN GỌN và tập trung hoàn toàn vào 
 Lưu ý: Giọng văn ấm áp, súc tích, dễ thương (dùng icon sinh động). Tránh dài dòng, rườm rà. Viết trực tiếp vào các phần nêu trên dưới dạng các gạch đầu dòng ngắn gọn.`;
 
       const response = await generateContentWithRetry({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-4-hydrogen",
         contents: prompt,
-        config: {
-          temperature: 0.6,
-        },
       });
 
       res.json({ analysis: response.text || generateLocalPerformanceAnalysis(studentName, results) });
@@ -2691,11 +3364,8 @@ Yêu cầu lời khuyên:
 Hãy trả về bằng tiếng Việt, có sử dụng biểu tượng cảm xúc (emoji) đáng yêu và định dạng bằng Markdown ngắn gọn. Trực tiếp đưa ra lời khuyên luôn, không bắt đầu bằng "Dưới đây là..." hay chào hỏi rườm rà.`;
 
       const response = await generateContentWithRetry({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-4-hydrogen",
         contents: prompt,
-        config: {
-          temperature: 0.7,
-        },
       });
 
       res.json({ advice: response.text || generateLocalStudyAdvice(studentName, subject, topic, results) });
@@ -2806,10 +3476,9 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
 }`;
 
       const response = await generateContentWithRetry({
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: prompt,
         config: {
-          temperature: 0.5,
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -2922,6 +3591,91 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
     return items.length > 0 ? items : null;
   }
 
+  // Eagerly batch-generate SVG illustrations on server during exam creation so questions arrive with ready-to-display `image` data URLs
+  async function hydrateMissingQuestionImages(questions: any[]): Promise<void> {
+    if (!Array.isArray(questions) || questions.length === 0) return;
+
+    const pendingItems: Array<{ index: number; prompt: string; question: string; cacheKey: string }> = [];
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      if (!q || q.image || q.sourceImageId) continue;
+      const prompt = typeof q.imagePrompt === 'string' ? q.imagePrompt.trim() : '';
+      if (prompt.length <= 10) continue;
+
+      const cacheKey = prompt.toLowerCase().replace(/\s+/g, ' ');
+      const cached = svgCache.get(cacheKey);
+      if (cached) {
+        q.image = cached;
+        continue;
+      }
+      pendingItems.push({ index: i, prompt, question: String(q.question || ''), cacheKey });
+    }
+
+    if (pendingItems.length === 0) return;
+
+    // Generate all missing illustrations in ONE batched Gemini request (chunked up to 6 per batch to avoid truncation)
+    const BATCH_SIZE = 6;
+    for (let start = 0; start < pendingItems.length; start += BATCH_SIZE) {
+      const batch = pendingItems.slice(start, start + BATCH_SIZE);
+      try {
+        const listSpec = batch
+          .map(
+            (item) =>
+              `- index: ${item.index}\n  Mô tả hình vẽ: "${item.prompt}"\n  Câu hỏi đi kèm: "${item.question.slice(0, 220)}"`
+          )
+          .join('\n');
+
+        const batchResp = await generateContentWithRetry({
+          model: 'gemini-4-hydrogen',
+          contents: `Bạn là họa sĩ minh họa sách giáo khoa tiểu học Việt Nam bằng đồ họa vector SVG.
+Hãy vẽ mã nguồn SVG sinh động, rõ nét, màu sắc tươi sáng cho TỪNG mục dưới đây:
+${listSpec}
+
+YÊU CẦU BẮT BUỘC:
+1. Trả về đúng mảng JSON chứa các phần tử { "index": <số nguyên khớp index ở trên>, "svgCode": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 420 260\\">...</svg>" }.
+2. Mỗi svgCode PHẢI là mã SVG hoàn chỉnh, dùng nhiều hình khối vector (<rect>, <circle>, <ellipse>, <path>, <polygon>, <line>) mô tả rõ ràng nhân vật, đồ vật, bối cảnh để học sinh tiểu học nhìn vào là nhận ra ngay.
+3. TUYỆT ĐỐI KHÔNG viết đáp án bằng chữ/từ ngữ vào trong hình SVG.`,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  index: { type: Type.INTEGER },
+                  svgCode: { type: Type.STRING },
+                },
+                required: ['index', 'svgCode'],
+              },
+            },
+          },
+        }, 2, 1500, 'gemini-3.1-flash-lite');
+
+        const rawText = (batchResp.text || '').trim();
+        const jsonMatch = rawText.match(/\[[\s\S]*\]/);
+        const parsedBatch = JSON.parse(jsonMatch ? jsonMatch[0] : rawText);
+        if (Array.isArray(parsedBatch)) {
+          for (const entry of parsedBatch) {
+            const targetIdx = typeof entry?.index === 'number' ? entry.index : -1;
+            const matchedItem = batch.find((b) => b.index === targetIdx);
+            if (!matchedItem) continue;
+            const dataUrl = extractValidSvgDataUrl(entry?.svgCode);
+            if (dataUrl) {
+              questions[targetIdx].image = dataUrl;
+              if (svgCache.size >= 300) {
+                const firstKey = svgCache.keys().next().value;
+                if (firstKey) svgCache.delete(firstKey);
+              }
+              svgCache.set(matchedItem.cacheKey, dataUrl);
+            }
+          }
+        }
+      } catch (batchErr: any) {
+        console.warn('[Eager SVG Batch] Warning:', (batchErr?.message || String(batchErr)).slice(0, 180));
+      }
+    }
+  }
+
   // Helper function for server-side Gemini question generation
   async function callGeminiOnServer(
     contentsArray: any[],
@@ -2930,10 +3684,9 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
   ): Promise<any[]> {
     try {
       const response = await generateContentWithRetry({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-4-hydrogen",
         contents: contentsArray,
         config: {
-          temperature,
           maxOutputTokens: options?.maxOutputTokens ?? 65536,
           responseMimeType: "application/json",
           responseSchema: {
@@ -2943,6 +3696,8 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
               properties: {
                 id: { type: Type.STRING },
                 sectionTitle: { type: Type.STRING, description: "Optional section/part heading from the uploaded document (e.g. 'Phần I. Trắc nghiệm', 'Bài 1: Đọc hiểu')." },
+                questionType: { type: Type.STRING, description: "Interaction mode: 'single_choice' | 'multiple_choice' | 'fill_blank' | 'matching' | 'categorize' | 'ordering'." },
+                questionFormat: { type: Type.STRING, description: "Specific Vietnamese format ID (e.g. 'single_choice', 'multiple_choice', 'fill_sound_rhyme', 'fill_word', 'fill_punctuation', 'fill_number', 'fix_spelling', 'combine_syllables', 'match_pairs', 'classify_groups', 'order_letters', 'order_words', 'order_sentences', 'order_story', 'image_choice', 'image_fill', 'riddle_decode', 'image_idiom', 'reading_comprehension', 'communication_situation')." },
                 question: { type: Type.STRING },
                 options: {
                   type: Type.OBJECT,
@@ -2954,9 +3709,49 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
                   },
                 },
                 correctAnswer: { type: Type.STRING, description: "Must be A, B, C, or D" },
+                correctAnswers: {
+                  type: Type.ARRAY,
+                  description: "For multiple_choice only: list of all correct option letters (e.g. ['A','C']).",
+                  items: { type: Type.STRING }
+                },
+                acceptedAnswers: {
+                  type: Type.ARRAY,
+                  description: "For fill_blank only: list of accepted correct answers (e.g. ['ch'], ['?'], ['3']).",
+                  items: { type: Type.STRING }
+                },
+                matchingPairs: {
+                  type: Type.ARRAY,
+                  description: "For matching (combine_syllables / match_pairs) only: 3-4 exact pairs to connect.",
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      left: { type: Type.STRING },
+                      right: { type: Type.STRING }
+                    },
+                    required: ["left", "right"]
+                  }
+                },
+                categories: {
+                  type: Type.ARRAY,
+                  description: "For categorize (classify_groups) only: 2-3 groups with their items.",
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      items: { type: Type.ARRAY, items: { type: Type.STRING } }
+                    },
+                    required: ["name", "items"]
+                  }
+                },
+                orderedItems: {
+                  type: Type.ARRAY,
+                  description: "For ordering (order_letters / order_words / order_sentences / order_story) only: items in the exact CORRECT order.",
+                  items: { type: Type.STRING }
+                },
                 explanation: { type: Type.STRING },
-                difficulty: { type: Type.STRING, description: "Must be 'Easy', 'Medium', or 'Hard' based on complexity and typical 9th-grade student performance." },
-                imagePrompt: { type: Type.STRING, description: "Must always be an empty string \"\"." },
+                difficulty: { type: Type.STRING, description: "Must be 'Easy', 'Medium', or 'Hard'." },
+                imagePrompt: { type: Type.STRING, description: "Vivid child-friendly visual description for any question that requires a picture/drawing/figure (especially 'image_choice', 'image_fill', 'image_idiom', or questions asking to observe a picture); never reveal the text answer; otherwise empty string \"\"." },
+                svgCode: { type: Type.STRING, description: "Complete, colorful, kid-friendly standalone <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 420 260\">...</svg> vector illustration for any question that needs a picture/drawing/figure (never write the answer text inside the SVG); otherwise empty string \"\"." },
                 sourceImageId: { type: Type.STRING, description: "Optional ID of the original image from the uploaded document (e.g. 'DOC_IMG_1', 'PAGE_IMG_1', or 'PDF_FILE_1') if this question includes a figure/illustration." },
                 sourcePageNumber: { type: Type.INTEGER, description: "Optional 1-based page number inside the PDF file (when sourceImageId is 'PDF_FILE_k')." },
                 sourceImageBox: {
@@ -3028,7 +3823,7 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
         throw new Error("AI không trả về danh sách câu hỏi hợp lệ.");
       }
 
-      return parsed
+      const sanitizedQuestions = parsed
         .filter((item: any) => item && typeof item === 'object' && typeof item.question === 'string' && item.question.trim().length > 0)
         .map((item: any, idx: number) => {
           const rawOpts = item.options && typeof item.options === 'object' ? item.options : {};
@@ -3051,16 +3846,142 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
               ? item.sourceImageBox.map((v: number) => Math.max(0, Math.min(1000, Math.round(v))))
               : undefined;
 
+          const visualFormatIds = new Set(['image_choice', 'image_fill', 'image_idiom']);
+          const rawFormat = typeof item.questionFormat === 'string' && VIETNAMESE_QUESTION_FORMAT_GUIDES[item.questionFormat.trim()]
+            ? item.questionFormat.trim()
+            : undefined;
+          const inlineSvgDataUrl = extractValidSvgDataUrl(item.svgCode);
+          const hasSourceImage = Boolean(typeof item.sourceImageId === 'string' && item.sourceImageId.trim());
+          const rawImgPrompt = typeof item.imagePrompt === 'string' ? item.imagePrompt.trim() : '';
+          const meaningfulPrompt =
+            rawImgPrompt.length > 10 && !/^(none|n\/a|không|null|empty)$/i.test(rawImgPrompt)
+              ? rawImgPrompt
+              : '';
+          const textNeedsVisual = questionTextMentionsVisual(cleanedQuestion);
+          const formatNeedsVisual = Boolean(rawFormat && visualFormatIds.has(rawFormat));
+          const needsVisual = !hasSourceImage && (formatNeedsVisual || textNeedsVisual || Boolean(inlineSvgDataUrl) || Boolean(meaningfulPrompt));
+
+          const validCorrectAnswers = Array.isArray(item.correctAnswers)
+            ? Array.from(
+                new Set(
+                  item.correctAnswers
+                    .map((k: any) => String(k ?? '').trim().toUpperCase())
+                    .filter((k: string) => ['A', 'B', 'C', 'D'].includes(k))
+                )
+              )
+            : undefined;
+
+          const validAcceptedAnswers = Array.isArray(item.acceptedAnswers)
+            ? item.acceptedAnswers.map((s: any) => String(s ?? '').trim()).filter(Boolean)
+            : undefined;
+
+          const validMatchingPairs = Array.isArray(item.matchingPairs)
+            ? item.matchingPairs
+                .filter((p: any) => p && typeof p.left === 'string' && typeof p.right === 'string' && p.left.trim() && p.right.trim())
+                .map((p: any) => ({ left: p.left.trim(), right: p.right.trim() }))
+            : undefined;
+
+          const validCategories = Array.isArray(item.categories)
+            ? item.categories
+                .filter((c: any) => c && typeof c.name === 'string' && c.name.trim() && Array.isArray(c.items))
+                .map((c: any) => ({
+                  name: c.name.trim(),
+                  items: c.items.map((x: any) => String(x ?? '').trim()).filter(Boolean)
+                }))
+                .filter((c: any) => c.items.length > 0)
+            : undefined;
+
+          const validOrderedItems = Array.isArray(item.orderedItems)
+            ? item.orderedItems.map((s: any) => String(s ?? '').trim()).filter(Boolean)
+            : undefined;
+
+          let resolvedType = typeof item.questionType === 'string' ? item.questionType.trim() : '';
+          if (resolvedType === 'multiple_choice' && (!validCorrectAnswers || validCorrectAnswers.length === 0)) resolvedType = 'single_choice';
+          if (resolvedType === 'fill_blank' && (!validAcceptedAnswers || validAcceptedAnswers.length === 0)) resolvedType = 'single_choice';
+          if (resolvedType === 'matching' && (!validMatchingPairs || validMatchingPairs.length < 2)) resolvedType = 'single_choice';
+          if (resolvedType === 'categorize' && (!validCategories || validCategories.length < 2)) resolvedType = 'single_choice';
+          if (resolvedType === 'ordering' && (!validOrderedItems || validOrderedItems.length < 2)) resolvedType = 'single_choice';
+          if (!['single_choice', 'multiple_choice', 'fill_blank', 'matching', 'categorize', 'ordering'].includes(resolvedType)) {
+            if (validMatchingPairs && validMatchingPairs.length >= 2) resolvedType = 'matching';
+            else if (validCategories && validCategories.length >= 2) resolvedType = 'categorize';
+            else if (validOrderedItems && validOrderedItems.length >= 2) resolvedType = 'ordering';
+            else if (validAcceptedAnswers && validAcceptedAnswers.length > 0) resolvedType = 'fill_blank';
+            else if (validCorrectAnswers && validCorrectAnswers.length > 1) resolvedType = 'multiple_choice';
+            else resolvedType = 'single_choice';
+          }
+
+          const resolvedCorrectLetter: string = String(
+            (validCorrectAnswers && validCorrectAnswers[0]) || item.correctAnswer || 'A'
+          )
+            .trim()
+            .toUpperCase();
+          const answerHintForVisual =
+            (validAcceptedAnswers && validAcceptedAnswers[0]) ||
+            builtOptions[resolvedCorrectLetter] ||
+            String(item.explanation || '').slice(0, 120);
+          const preservedImagePrompt = needsVisual
+            ? meaningfulPrompt ||
+              `Colorful Vietnamese primary school storybook illustration depicting: ${answerHintForVisual}. Context: ${cleanedQuestion.slice(0, 160)}. Clear visual scene, no text or answer words in the drawing.`
+            : '';
+
           const resultObj: any = {
             ...item,
             id: String(item.id || `q_${Date.now()}_${idx + 1}`),
+            questionType: resolvedType,
             question: cleanedQuestion,
             options: builtOptions,
-            correctAnswer: String(item.correctAnswer || 'A').trim().toUpperCase(),
+            correctAnswer: resolvedCorrectLetter,
             explanation: String(item.explanation || ''),
             difficulty: item.difficulty || 'Medium',
-            imagePrompt: '',
+            imagePrompt: preservedImagePrompt,
           };
+
+          // Always remove raw svgCode from payload and store encoded data URL in `image`
+          delete resultObj.svgCode;
+          if (inlineSvgDataUrl) {
+            resultObj.image = inlineSvgDataUrl;
+            if (preservedImagePrompt) {
+              const cacheKey = preservedImagePrompt.toLowerCase().replace(/\s+/g, ' ');
+              if (svgCache.size >= 300) {
+                const firstKey = svgCache.keys().next().value;
+                if (firstKey) svgCache.delete(firstKey);
+              }
+              svgCache.set(cacheKey, inlineSvgDataUrl);
+            }
+          }
+
+          if (rawFormat) resultObj.questionFormat = rawFormat;
+          else delete resultObj.questionFormat;
+
+          if (resolvedType === 'multiple_choice' && validCorrectAnswers && validCorrectAnswers.length > 0) {
+            resultObj.correctAnswers = validCorrectAnswers;
+          } else {
+            delete resultObj.correctAnswers;
+          }
+
+          if (resolvedType === 'fill_blank' && validAcceptedAnswers && validAcceptedAnswers.length > 0) {
+            resultObj.acceptedAnswers = validAcceptedAnswers;
+          } else {
+            delete resultObj.acceptedAnswers;
+          }
+
+          if (resolvedType === 'matching' && validMatchingPairs && validMatchingPairs.length >= 2) {
+            resultObj.matchingPairs = validMatchingPairs;
+          } else {
+            delete resultObj.matchingPairs;
+          }
+
+          if (resolvedType === 'categorize' && validCategories && validCategories.length >= 2) {
+            resultObj.categories = validCategories;
+          } else {
+            delete resultObj.categories;
+          }
+
+          if (resolvedType === 'ordering' && validOrderedItems && validOrderedItems.length >= 2) {
+            resultObj.orderedItems = validOrderedItems;
+          } else {
+            delete resultObj.orderedItems;
+          }
 
           if (typeof item.sectionTitle === 'string' && item.sectionTitle.trim()) {
             resultObj.sectionTitle = item.sectionTitle.trim();
@@ -3088,6 +4009,9 @@ Hãy trả về kết quả dưới dạng JSON theo cấu trúc sau:
 
           return resultObj;
         });
+      // Eagerly batch-generate SVGs on server for any visual question that did not already get inline svgCode
+      await hydrateMissingQuestionImages(sanitizedQuestions);
+      return sanitizedQuestions;
     } catch (error: any) {
       console.error("Gemini Server-Side API Error:", error);
       if (error.message && (error.message.includes("400") || error.message.includes("MIME type"))) {

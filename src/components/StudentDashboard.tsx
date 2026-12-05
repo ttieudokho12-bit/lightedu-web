@@ -7,13 +7,14 @@ import {
   TrendingUp, Award, BookOpenCheck, Bookmark, Flame, Coins, Target, GraduationCap, Crown,
   Volume2, VolumeX, Bot, Star, Smile, Wand2, Heart, PartyPopper
 } from 'lucide-react';
-import { Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, Assignment, UserProfile, QuizResult, PronunciationResult, PREDEFINED_TOPICS, ClassRoom, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
+import { Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, isVietnameseOrTrangNguyenSubject, VietnameseQuestionFormatId, Assignment, UserProfile, QuizResult, PronunciationResult, PREDEFINED_TOPICS, ClassRoom, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
 import { db, auth, parseDate } from '../firebase';
 import { signOut } from 'firebase/auth';
 import { collection, query, where, onSnapshot, doc, updateDoc, getDocs, orderBy, limit, setDoc } from 'firebase/firestore';
 import { analyzeStudentPerformance, getStudyAdvice } from '../services/gemini';
 import { formatMathSymbols } from '../services/mathUtils';
 import { getEffectiveCustomTopicsForStudent } from '../utils/classTopicsSync';
+import { VietnameseFormatSelector } from './VietnameseFormatSelector';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -34,7 +35,7 @@ interface StudentDashboardProps {
   userProfile: UserProfile;
   selectedSchoolYear?: string;
   onChangeSchoolYear?: (year: string) => void;
-  onSelectSubject: (subject: Subject, topic?: string, count?: number, difficulty?: string, englishPercent?: number) => void;
+  onSelectSubject: (subject: Subject, topic?: string, count?: number, difficulty?: string, englishPercent?: number, questionFormats?: VietnameseQuestionFormatId[]) => void;
   onSelectAssignment: (assignment: Assignment) => void;
   onViewHistory: () => void;
   initialTab?: StudentTab;
@@ -981,6 +982,7 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
   const [tnCustomTopic, setTnCustomTopic] = useState<string>('');
   const [tnQuestionCount, setTnQuestionCount] = useState<number>(10);
   const [tnDifficulty, setTnDifficulty] = useState<string>('All');
+  const [tnQuestionFormats, setTnQuestionFormats] = useState<VietnameseQuestionFormatId[]>([]);
 
   useEffect(() => {
     setTnSelectedSubject(defaultTrangNguyenSubject);
@@ -1062,6 +1064,8 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
     selectedExamSubject?.includes('Tiếng Anh') || selectedExamSubject?.toLowerCase().includes('english')
   );
   const isTrangNguyenExamSubject = Boolean(isTrangNguyenSubject(selectedExamSubject));
+  const isVietnameseOrTnExamSubject = Boolean(isVietnameseOrTrangNguyenSubject(selectedExamSubject));
+  const [selectedExamQuestionFormats, setSelectedExamQuestionFormats] = useState<VietnameseQuestionFormatId[]>([]);
   const [selectedEnglishPercent, setSelectedEnglishPercent] = useState<number>(() => {
     return selectedExamSubject?.includes('Tiếng Anh') ? 100 : 0;
   });
@@ -1230,7 +1234,14 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
 
   const handleStartSelfQuiz = () => {
     const finalEnglishPercent = isEnglishExamSubject ? 100 : isTrangNguyenExamSubject ? 0 : selectedEnglishPercent;
-    onSelectSubject(selectedExamSubject, selectedExamTopic, selectedExamQuestionCount, selectedExamDifficulty, finalEnglishPercent);
+    onSelectSubject(
+      selectedExamSubject,
+      selectedExamTopic,
+      selectedExamQuestionCount,
+      selectedExamDifficulty,
+      finalEnglishPercent,
+      isVietnameseOrTnExamSubject && selectedExamQuestionFormats.length > 0 ? selectedExamQuestionFormats : undefined
+    );
   };
 
   const handleJoinClass = async () => {
@@ -2923,6 +2934,14 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                     </div>
                   </div>
 
+                  {/* 20 Trạng Nguyên Tiếng Việt Formats Selector */}
+                  <VietnameseFormatSelector
+                    selectedFormats={tnQuestionFormats}
+                    onChange={setTnQuestionFormats}
+                    accent="rose"
+                    title="Chọn dạng bài Trạng Nguyên Tiếng Việt (20 dạng)"
+                  />
+
                   {/* Start CTA */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-gradient-to-r from-rose-50 to-amber-50 border border-rose-200/70">
                     <div className="min-w-0">
@@ -2934,7 +2953,16 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                     <button
                       type="button"
                       disabled={!tnActiveTopic}
-                      onClick={() => onSelectSubject(tnSelectedSubject, tnActiveTopic, tnQuestionCount, tnDifficulty, 0)}
+                      onClick={() =>
+                        onSelectSubject(
+                          tnSelectedSubject,
+                          tnActiveTopic,
+                          tnQuestionCount,
+                          tnDifficulty,
+                          0,
+                          tnQuestionFormats.length > 0 ? tnQuestionFormats : undefined
+                        )
+                      }
                       className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-700 hover:to-amber-700 disabled:bg-stone-300 disabled:cursor-not-allowed text-white font-black text-sm shadow-md flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-all"
                     >
                       <Award className="w-4 h-4" />
@@ -3574,6 +3602,20 @@ export default function StudentDashboard({ userProfile, selectedSchoolYear: sele
                               </div>
                             </div>
                           </div>
+                        )}
+
+                        {/* 20 Vietnamese / Trạng Nguyên Question Formats Selector */}
+                        {isVietnameseOrTnExamSubject && (
+                          <VietnameseFormatSelector
+                            selectedFormats={selectedExamQuestionFormats}
+                            onChange={setSelectedExamQuestionFormats}
+                            accent={isTrangNguyenExamSubject ? 'rose' : 'emerald'}
+                            title={
+                              isTrangNguyenExamSubject
+                                ? 'Chọn dạng bài Trạng Nguyên Tiếng Việt (20 dạng)'
+                                : 'Chọn dạng bài Tiếng Việt (20 dạng)'
+                            }
+                          />
                         )}
 
                         {/* Supporting encouragement card */}

@@ -3,7 +3,7 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { doc, getDoc, getDocs, query, where, serverTimestamp, addDoc, collection, setDoc, onSnapshot } from 'firebase/firestore';
 import { BookOpen, Play, LogOut, Home, Link2, CheckCircle2, AlertCircle, User as UserIcon } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType, cleanFirestoreData } from './firebase';
-import { Subject, Question, UserProfile, Assignment, QuizTemplate, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR } from './types';
+import { Subject, Question, UserProfile, Assignment, QuizTemplate, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, VietnameseQuestionFormatId } from './types';
 import { generateQuestions } from './services/gemini';
 import { normalizeQuestions } from './utils/questionOptions';
 
@@ -492,10 +492,17 @@ export default function App() {
     setAppState('SHARED_EXAM_READY');
   };
 
-  const handleSelectSubject = (subject: Subject, topic?: string, count?: number, difficulty?: string, englishPercent?: number) => {
+  const handleSelectSubject = (
+    subject: Subject,
+    topic?: string,
+    count?: number,
+    difficulty?: string,
+    englishPercent?: number,
+    questionFormats?: VietnameseQuestionFormatId[]
+  ) => {
     setSelectedSubject(subject);
     if (topic) {
-      handleStartQuiz(topic, count || 5, difficulty, englishPercent);
+      handleStartQuiz(topic, count || 5, difficulty, englishPercent, questionFormats, subject);
     } else {
       setAppState('TOPIC_SELECTOR');
     }
@@ -513,8 +520,16 @@ export default function App() {
     setAppState('QUIZ');
   };
 
-  const handleStartQuiz = async (topic: string, count: number, difficulty?: string, englishPercent?: number) => {
-    if (!selectedSubject) return;
+  const handleStartQuiz = async (
+    topic: string,
+    count: number,
+    difficulty?: string,
+    englishPercent?: number,
+    questionFormats?: VietnameseQuestionFormatId[],
+    subjectOverride?: Subject
+  ) => {
+    const activeSubject = subjectOverride || selectedSubject;
+    if (!activeSubject) return;
     
     setSelectedTopic(topic);
     setAppState('QUIZ');
@@ -526,7 +541,15 @@ export default function App() {
     setSavedToProgress(false);
     
     try {
-      const generatedQuestions = await generateQuestions(selectedSubject, topic, count, undefined, difficulty, englishPercent);
+      const generatedQuestions = await generateQuestions(
+        activeSubject,
+        topic,
+        count,
+        undefined,
+        difficulty,
+        englishPercent,
+        questionFormats && questionFormats.length > 0 ? questionFormats : undefined
+      );
       setQuestions(generatedQuestions);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Đã có lỗi xảy ra');

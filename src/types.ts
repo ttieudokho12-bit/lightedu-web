@@ -70,9 +70,76 @@ export interface Assignment {
   createdAt: any;
 }
 
+export type QuestionInteractionMode =
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'fill_blank'
+  | 'matching'
+  | 'categorize'
+  | 'ordering';
+
+export type VietnameseQuestionFormatId =
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'fill_sound_rhyme'
+  | 'fill_word'
+  | 'fill_punctuation'
+  | 'fill_number'
+  | 'fix_spelling'
+  | 'combine_syllables'
+  | 'match_pairs'
+  | 'classify_groups'
+  | 'order_letters'
+  | 'order_words'
+  | 'order_sentences'
+  | 'order_story'
+  | 'image_choice'
+  | 'image_fill'
+  | 'riddle_decode'
+  | 'image_idiom'
+  | 'reading_comprehension'
+  | 'communication_situation';
+
+export interface VietnameseQuestionFormatMeta {
+  id: VietnameseQuestionFormatId;
+  label: string;
+  shortLabel: string;
+  interactionMode: QuestionInteractionMode;
+  needsImage?: boolean;
+  category: 'Trắc nghiệm' | 'Điền khuyết & Chính tả' | 'Ghép nối & Phân loại' | 'Sắp xếp' | 'Hình ảnh & Tư duy' | 'Đọc hiểu & Giao tiếp';
+}
+
+export const VIETNAMESE_QUESTION_FORMATS: VietnameseQuestionFormatMeta[] = [
+  { id: 'single_choice', label: 'Trắc nghiệm chọn một đáp án đúng', shortLabel: 'Chọn 1 đáp án', interactionMode: 'single_choice', category: 'Trắc nghiệm' },
+  { id: 'multiple_choice', label: 'Trắc nghiệm chọn nhiều đáp án đúng', shortLabel: 'Chọn nhiều đáp án', interactionMode: 'multiple_choice', category: 'Trắc nghiệm' },
+  { id: 'fill_sound_rhyme', label: 'Điền âm đầu, vần, chữ cái còn thiếu', shortLabel: 'Điền âm/vần/chữ', interactionMode: 'fill_blank', category: 'Điền khuyết & Chính tả' },
+  { id: 'fill_word', label: 'Điền tiếng, từ ngữ thích hợp vào chỗ trống', shortLabel: 'Điền tiếng/từ', interactionMode: 'fill_blank', category: 'Điền khuyết & Chính tả' },
+  { id: 'fill_punctuation', label: 'Điền dấu câu thích hợp', shortLabel: 'Điền dấu câu', interactionMode: 'fill_blank', category: 'Điền khuyết & Chính tả' },
+  { id: 'fill_number', label: 'Điền số lượng hoặc số thứ tự đáp án', shortLabel: 'Điền số lượng/thứ tự', interactionMode: 'fill_blank', category: 'Điền khuyết & Chính tả' },
+  { id: 'fix_spelling', label: 'Tìm và sửa lỗi sai chính tả', shortLabel: 'Sửa lỗi chính tả', interactionMode: 'fill_blank', category: 'Điền khuyết & Chính tả' },
+  { id: 'combine_syllables', label: 'Ghép các tiếng thành từ có nghĩa', shortLabel: 'Ghép tiếng thành từ', interactionMode: 'matching', category: 'Ghép nối & Phân loại' },
+  { id: 'match_pairs', label: 'Nối các nội dung tương ứng', shortLabel: 'Nối cặp tương ứng', interactionMode: 'matching', category: 'Ghép nối & Phân loại' },
+  { id: 'classify_groups', label: 'Kéo thả, phân loại từ ngữ vào các nhóm', shortLabel: 'Kéo thả phân loại', interactionMode: 'categorize', category: 'Ghép nối & Phân loại' },
+  { id: 'order_letters', label: 'Sắp xếp các chữ cái thành từ có nghĩa', shortLabel: 'Sắp xếp chữ cái', interactionMode: 'ordering', category: 'Sắp xếp' },
+  { id: 'order_words', label: 'Sắp xếp các tiếng, từ ngữ thành câu hoàn chỉnh', shortLabel: 'Sắp xếp từ thành câu', interactionMode: 'ordering', category: 'Sắp xếp' },
+  { id: 'order_sentences', label: 'Sắp xếp các câu thành đoạn văn hoàn chỉnh', shortLabel: 'Sắp xếp đoạn văn', interactionMode: 'ordering', category: 'Sắp xếp' },
+  { id: 'order_story', label: 'Sắp xếp các câu theo trình tự câu chuyện', shortLabel: 'Sắp xếp câu chuyện', interactionMode: 'ordering', category: 'Sắp xếp' },
+  { id: 'image_choice', label: 'Quan sát hình ảnh và lựa chọn đáp án', shortLabel: 'Quan sát ảnh chọn đáp án', interactionMode: 'single_choice', needsImage: true, category: 'Hình ảnh & Tư duy' },
+  { id: 'image_fill', label: 'Quan sát hình ảnh và điền từ ngữ thích hợp', shortLabel: 'Quan sát ảnh điền từ', interactionMode: 'fill_blank', needsImage: true, category: 'Hình ảnh & Tư duy' },
+  { id: 'riddle_decode', label: 'Giải câu đố, giải mã chữ', shortLabel: 'Giải câu đố / mã chữ', interactionMode: 'fill_blank', category: 'Hình ảnh & Tư duy' },
+  { id: 'image_idiom', label: 'Nhìn hình đoán chữ, đoán thành ngữ, tục ngữ', shortLabel: 'Đuổi hình bắt chữ', interactionMode: 'fill_blank', needsImage: true, category: 'Hình ảnh & Tư duy' },
+  { id: 'reading_comprehension', label: 'Đọc hiểu đoạn văn, đoạn thơ và trả lời câu hỏi', shortLabel: 'Đọc hiểu văn/thơ', interactionMode: 'single_choice', category: 'Đọc hiểu & Giao tiếp' },
+  { id: 'communication_situation', label: 'Lựa chọn lời nói phù hợp, xử lí tình huống giao tiếp', shortLabel: 'Tình huống giao tiếp', interactionMode: 'single_choice', category: 'Đọc hiểu & Giao tiếp' },
+];
+
+export const getVietnameseQuestionFormatMeta = (formatId?: string | null): VietnameseQuestionFormatMeta | undefined =>
+  VIETNAMESE_QUESTION_FORMATS.find((f) => f.id === formatId);
+
 export interface Question {
   id: string;
   sectionTitle?: string;
+  questionType?: QuestionInteractionMode;
+  questionFormat?: VietnameseQuestionFormatId;
   question: string;
   options: {
     A: string;
@@ -81,6 +148,11 @@ export interface Question {
     D: string;
   };
   correctAnswer: 'A' | 'B' | 'C' | 'D';
+  correctAnswers?: ('A' | 'B' | 'C' | 'D')[];
+  acceptedAnswers?: string[];
+  matchingPairs?: { left: string; right: string }[];
+  categories?: { name: string; items: string[] }[];
+  orderedItems?: string[];
   explanation: string;
   difficulty?: 'Easy' | 'Medium' | 'Hard';
   image?: string;
@@ -151,6 +223,12 @@ export const TRANG_NGUYEN_SUBJECTS: Subject[] = [
 
 export const isTrangNguyenSubject = (subject?: string | null): boolean =>
   Boolean(subject && subject.toLowerCase().includes('trạng nguyên'));
+
+export const isVietnameseOrTrangNguyenSubject = (subject?: string | null): boolean => {
+  if (!subject) return false;
+  const lower = subject.toLowerCase();
+  return lower.includes('tiếng việt') || lower.includes('trạng nguyên') || lower.includes('ngữ văn');
+};
 
 export const SUBJECTS: Subject[] = [
   'Toán Lớp 1', 'Toán Lớp 2', 'Toán Lớp 3', 'Toán Lớp 4', 'Toán Lớp 5', 'Toán Lớp 9',

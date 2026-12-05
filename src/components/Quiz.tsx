@@ -1,14 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, XCircle, ArrowRight, HelpCircle, Loader2, ArrowLeft, Home, Volume2, AlertTriangle } from 'lucide-react';
-import { Question } from '../types';
+import { Question, getVietnameseQuestionFormatMeta } from '../types';
 import { LazyQuestionImage } from './LazyQuestionImage';
+import { InteractiveQuestionBody } from './InteractiveQuestionBody';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { formatMathSymbols, cleanOptionText } from '../services/mathUtils';
 import { verifyAndReplaceQuestion } from '../services/gemini';
-import { normalizeQuestions, normalizeQuestion, getOrderedOptionEntries } from '../utils/questionOptions';
+import { normalizeQuestions, normalizeQuestion, getOrderedOptionEntries, getEffectiveQuestionType, formatQuestionCorrectSummary } from '../utils/questionOptions';
 import { TransparentImage } from './Login';
 import { VocabularyIllustration } from './VocabularyIllustration';
 import { SpeakingPractice } from './SpeakingPractice';
@@ -901,12 +902,25 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
   }
 
   const details = getListeningDetails(currentQuestion);
+  const currentQuestionType = getEffectiveQuestionType(currentQuestion);
+  const currentFormatMeta = getVietnameseQuestionFormatMeta(currentQuestion.questionFormat);
 
   const handleAnswer = (option: 'A' | 'B' | 'C' | 'D') => {
     if (isAnswered) return;
     setSelectedAnswer(option);
     setIsAnswered(true);
     if (option === currentQuestion.correctAnswer) {
+      setScore(s => s + 1);
+      playCorrectSound();
+    } else {
+      playIncorrectSound();
+    }
+  };
+
+  const handleInteractiveResult = (isCorrect: boolean) => {
+    if (isAnswered) return;
+    setIsAnswered(true);
+    if (isCorrect) {
       setScore(s => s + 1);
       playCorrectSound();
     } else {
@@ -1060,11 +1074,18 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
               {/* Question text and Mascot block */}
               <div className="flex flex-col md:flex-row items-center justify-between gap-6 mb-8 border-b border-stone-100 pb-6 relative">
                 <div className="flex-1 w-full text-center md:text-left">
-                  {currentQuestion.sectionTitle && (
-                    <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-indigo-700 bg-indigo-50 px-3 py-1 rounded-xl border border-indigo-100 mb-2.5 mx-auto md:mx-0">
-                      <span>{currentQuestion.sectionTitle}</span>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 mb-2.5">
+                    {currentQuestion.sectionTitle && (
+                      <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-indigo-700 bg-indigo-50 px-3 py-1 rounded-xl border border-indigo-100">
+                        <span>{currentQuestion.sectionTitle}</span>
+                      </div>
+                    )}
+                    {currentFormatMeta && (
+                      <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-700 bg-rose-50 px-3 py-1 rounded-xl border border-rose-200">
+                        <span>{currentFormatMeta.label}</span>
+                      </div>
+                    )}
+                  </div>
                   {details.isListeningType && (
                     <div className="inline-flex items-center gap-2 text-xs font-black text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-100 mb-3 mx-auto md:mx-0">
                       <Volume2 className="w-3.5 h-3.5" />
@@ -1118,14 +1139,21 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
                 </div>
               </div>
 
-              {/* Lazy Loaded Question Image (e.g. geometric shapes) */}
-              <LazyQuestionImage 
-                imagePrompt={currentQuestion.imagePrompt} 
-                questionText={currentQuestion.question} 
-                initialImage={currentQuestion.image} 
+              {/* Question Illustration (pre-rendered at exam creation, with legacy fallback) */}
+              <LazyQuestionImage
+                key={currentQuestion.id || `q-${currentIndex}`}
+                imagePrompt={currentQuestion.imagePrompt}
+                questionText={currentQuestion.question}
+                initialImage={currentQuestion.image}
+                onImageLoaded={(url) =>
+                  setQuizQuestions((prev) =>
+                    prev.map((q, idx) => (idx === currentIndex ? { ...q, image: url } : q))
+                  )
+                }
               />
 
-              {/* Options list */}
+              {/* Options / Interactive Answer Area */}
+              {currentQuestionType === 'single_choice' ? (
               <div className="grid grid-cols-1 gap-4 mt-6">
                 {getOrderedOptionEntries(currentQuestion.options).map(([key, value]) => {
                   const isCorrect = key === currentQuestion.correctAnswer;
@@ -1221,13 +1249,32 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
                   );
                 })}
               </div>
+              ) : (
+                <InteractiveQuestionBody
+                  question={currentQuestion}
+                  isAnswered={isAnswered}
+                  onSubmitResult={handleInteractiveResult}
+                />
+              )}
 
               {/* Card Footer Helpers & Report */}
               <div className="mt-8 pt-6 border-t border-stone-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 z-10 relative">
                 {/* Dashed Helper Capsule */}
                 <div className="inline-flex items-center gap-2 border border-dashed border-amber-300 bg-amber-50/50 text-[#d97706] text-xs font-black px-4 py-2.5 rounded-full shadow-sm max-w-fit">
                   <span className="text-yellow-500 text-sm">★</span>
-                  <span>Bé hãy chọn 1 đáp án đúng nhé!</span>
+                  <span>
+                    {currentQuestionType === 'multiple_choice'
+                      ? 'Bé hãy chọn TẤT CẢ các đáp án đúng rồi bấm Kiểm tra nhé!'
+                      : currentQuestionType === 'fill_blank'
+                        ? 'Bé hãy nhập câu trả lời chính xác vào ô trống rồi bấm Trả lời nhé!'
+                        : currentQuestionType === 'matching'
+                          ? 'Bé hãy nối đủ các cặp tương ứng ở hai cột rồi bấm Kiểm tra nhé!'
+                          : currentQuestionType === 'categorize'
+                            ? 'Bé hãy kéo thả hoặc bấm chọn từng từ vào đúng nhóm rồi bấm Kiểm tra nhé!'
+                            : currentQuestionType === 'ordering'
+                              ? 'Bé hãy sắp xếp đầy đủ các mục theo đúng thứ tự rồi bấm Kiểm tra nhé!'
+                              : 'Bé hãy chọn 1 đáp án đúng nhé!'}
+                  </span>
                 </div>
 
                 {/* Report button */}
@@ -1310,25 +1357,34 @@ export default function Quiz({ questions, onComplete, loading, onHome, subject, 
 
                       {/* Formula Visual Highlight Box */}
                       <div className="bg-white border border-sky-100 rounded-2xl p-4 sm:p-5 flex items-center justify-center text-center shadow-sm">
-                        <div className="text-xl sm:text-2xl font-black text-[#1e3a8a] tracking-wide flex items-center gap-2 flex-wrap justify-center">
-                          <span>Vậy đáp án đúng là: </span>
-                          <span
-                            translate="no"
-                            aria-label={`Đáp án ${currentQuestion.correctAnswer}`}
-                            className={`notranslate option-letter-${currentQuestion.correctAnswer} inline-flex items-center justify-center w-8 h-8 rounded-full bg-rose-500 text-white text-base sm:text-lg font-black shadow-sm`}
-                          />
-                          <span className="text-rose-500 text-2xl sm:text-3xl font-black px-1.5 inline-flex items-center">
-                            <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                              {formatMathSymbols(
-                                currentQuestion.correctAnswer === 'A' ? currentQuestion.options.A :
-                                currentQuestion.correctAnswer === 'B' ? currentQuestion.options.B :
-                                currentQuestion.correctAnswer === 'C' ? currentQuestion.options.C :
-                                currentQuestion.options.D
-                              )}
-                            </Markdown>
-                          </span>
-                          <span className="text-amber-500">✨</span>
-                        </div>
+                        {currentQuestionType === 'single_choice' ? (
+                          <div className="text-xl sm:text-2xl font-black text-[#1e3a8a] tracking-wide flex items-center gap-2 flex-wrap justify-center">
+                            <span>Vậy đáp án đúng là: </span>
+                            <span
+                              translate="no"
+                              aria-label={`Đáp án ${currentQuestion.correctAnswer}`}
+                              className={`notranslate option-letter-${currentQuestion.correctAnswer} inline-flex items-center justify-center w-8 h-8 rounded-full bg-rose-500 text-white text-base sm:text-lg font-black shadow-sm`}
+                            />
+                            <span className="text-rose-500 text-2xl sm:text-3xl font-black px-1.5 inline-flex items-center">
+                              <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                                {formatMathSymbols(
+                                  currentQuestion.correctAnswer === 'A' ? currentQuestion.options.A :
+                                  currentQuestion.correctAnswer === 'B' ? currentQuestion.options.B :
+                                  currentQuestion.correctAnswer === 'C' ? currentQuestion.options.C :
+                                  currentQuestion.options.D
+                                )}
+                              </Markdown>
+                            </span>
+                            <span className="text-amber-500">✨</span>
+                          </div>
+                        ) : (
+                          <div className="text-base sm:text-lg font-black text-[#1e3a8a] flex flex-col items-center gap-1.5">
+                            <span className="text-xs uppercase tracking-wider text-sky-600">Đáp án chính xác</span>
+                            <span className="text-emerald-700 leading-relaxed break-words">
+                              {formatQuestionCorrectSummary(currentQuestion)} ✨
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 

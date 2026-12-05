@@ -1,16 +1,32 @@
-import { Question, Subject } from "../types";
+import { Question, Subject, VietnameseQuestionFormatId } from "../types";
 import * as mammoth from "mammoth";
 import * as XLSX from "xlsx";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
-export async function generateQuestions(subject: Subject, topic: string, count: number, customInstructions?: string, difficulty?: string, englishPercent?: number): Promise<Question[]> {
+export async function generateQuestions(
+  subject: Subject,
+  topic: string,
+  count: number,
+  customInstructions?: string,
+  difficulty?: string,
+  englishPercent?: number,
+  questionFormats?: VietnameseQuestionFormatId[]
+): Promise<Question[]> {
   try {
     const response = await fetch('/api/gemini/generate-questions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ subject, topic, count, customInstructions, difficulty, englishPercent }),
+      body: JSON.stringify({
+        subject,
+        topic,
+        count,
+        customInstructions,
+        difficulty,
+        englishPercent,
+        questionFormats: questionFormats && questionFormats.length > 0 ? questionFormats : undefined,
+      }),
     });
     
     if (!response.ok) {
@@ -66,6 +82,7 @@ export async function generateTiltQuestions(params: {
 export interface SourceExtractionOptions {
   preserveSourceQuestions?: boolean;
   useSourceQuestionCount?: boolean;
+  questionFormats?: VietnameseQuestionFormatId[];
   onProgress?: (statusText: string) => void;
 }
 
@@ -153,6 +170,7 @@ export async function generateQuestionsFromContent(
         englishPercent,
         preserveSourceQuestions: Boolean(options?.preserveSourceQuestions),
         useSourceQuestionCount: Boolean(options?.useSourceQuestionCount),
+        questionFormats: options?.questionFormats && options.questionFormats.length > 0 ? options.questionFormats : undefined,
       }),
     });
     
@@ -582,6 +600,7 @@ export async function generateQuestionsFromFiles(
         englishPercent,
         preserveSourceQuestions: Boolean(options?.preserveSourceQuestions),
         useSourceQuestionCount: Boolean(options?.useSourceQuestionCount),
+        questionFormats: options?.questionFormats && options.questionFormats.length > 0 ? options.questionFormats : undefined,
       }),
     });
     
@@ -827,25 +846,90 @@ async function compressAndConvertImage(file: File): Promise<{ data: string; mime
   });
 }
 
-export async function generateQuestionSvg(imagePrompt: string, question: string): Promise<string> {
-  if (!imagePrompt || imagePrompt.trim().length <= 10) return "";
-  try {
-    const response = await fetch('/api/gemini/generate-question-svg', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ imagePrompt, question }),
-    });
-    
-    if (response.ok) {
-      const data = await response.json();
-      return data.svgUrl || "";
-    }
-  } catch (err) {
-    console.warn("Gracefully falling back from SVG generation failure:", err);
+// Client-side SVG cache, deduplication, concurrency throttle, and 429 cooldown
+const clientSvgCache = new Map<string, string>();
+const clientSvgInFlight = new Map<string, Promise<{ svgUrl: string; rateLimited?: boolean; error?: string }>>();
+const CLIENT_SVG_MAX_CONCURRENT = 2;
+let clientSvgActiveCount = 0;
+const clientSvgQueue: Array<() => void> = [];
+let clientSvgCooldownUntil = 0;
+
+async function runWithClientSvgSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (clientSvgActiveCount >= CLIENT_SVG_MAX_CONCURRENT) {
+    await new Promise<void>((resolve) => clientSvgQueue.push(resolve));
   }
-  return "";
+  clientSvgActiveCount++;
+  try {
+    return await task();
+  } finally {
+    clientSvgActiveCount--;
+    const next = clientSvgQueue.shift();
+    if (next) next();
+  }
+}
+
+export async function generateQuestionSvgDetailed(
+  imagePrompt: string,
+  question: string,
+  options?: { bypassCooldown?: boolean }
+): Promise<{ svgUrl: string; rateLimited?: boolean; error?: string }> {
+  if (!imagePrompt || imagePrompt.trim().length <= 10) return { svgUrl: "" };
+  const key = imagePrompt.trim().toLowerCase().replace(/\s+/g, ' ');
+
+  const cached = clientSvgCache.get(key);
+  if (cached) return { svgUrl: cached };
+
+  if (!options?.bypassCooldown && Date.now() < clientSvgCooldownUntil) {
+    return {
+      svgUrl: "",
+      rateLimited: true,
+      error: "Hệ thống đang tạm giới hạn lượt vẽ hình. Bấm Thử lại sau ít giây.",
+    };
+  }
+
+  const existing = clientSvgInFlight.get(key);
+  if (existing) return existing;
+
+  const promise = runWithClientSvgSlot(async () => {
+    try {
+      const response = await fetch('/api/gemini/generate-question-svg', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ imagePrompt, question }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 429 || data?.rateLimited) {
+        const retrySec = Number(data?.retryAfterSeconds) || 20;
+        clientSvgCooldownUntil = Date.now() + Math.min(retrySec, 30) * 1000;
+        return {
+          svgUrl: "",
+          rateLimited: true,
+          error: data?.error || "Hệ thống đang tạm quá tải lượt vẽ hình. Vui lòng thử lại sau ít giây.",
+        };
+      }
+
+      if (response.ok && data?.svgUrl) {
+        clientSvgCache.set(key, data.svgUrl);
+        return { svgUrl: data.svgUrl };
+      }
+      return { svgUrl: "" };
+    } catch {
+      return { svgUrl: "" };
+    }
+  }).finally(() => {
+    clientSvgInFlight.delete(key);
+  });
+
+  clientSvgInFlight.set(key, promise);
+  return promise;
+}
+
+export async function generateQuestionSvg(imagePrompt: string, question: string): Promise<string> {
+  const result = await generateQuestionSvgDetailed(imagePrompt, question);
+  return result.svgUrl || "";
 }
 
 // Memory caches to prevent spamming Gemini API with identical requests

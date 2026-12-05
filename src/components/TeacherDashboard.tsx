@@ -1,17 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Plus, Users, Send, BookOpen, Trash2, CheckCircle, CheckCircle2, AlertCircle, Loader2, Sparkles, FileText, BarChart3, ChevronRight, User, Clock, Award, BrainCircuit, X, Library, Upload, FileUp, Download, CheckSquare, Square, Eye, Copy, HelpCircle, Home, Volume2, Mic, Play, Languages, Camera, Folder, Target, Pencil, Key, Search, Bot, ScanLine, QrCode, Gamepad2, Share2, Link2, Check, Calendar, Save } from 'lucide-react';
-import { db, auth, serverTimestamp, handleFirestoreError, OperationType, parseDate } from '../firebase';
+import { db, auth, serverTimestamp, handleFirestoreError, OperationType, parseDate, cleanFirestoreData } from '../firebase';
 import { collection, addDoc, query, where, onSnapshot, deleteDoc, doc, getDocs, orderBy, writeBatch, updateDoc } from 'firebase/firestore';
-import { ClassRoom, Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, Question, Assignment, QuizResult, PronunciationResult, UserProfile, QuizTemplate, PREDEFINED_TOPICS, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
+import { ClassRoom, Subject, SUBJECTS, TRANG_NGUYEN_SUBJECTS, isTrangNguyenSubject, isVietnameseOrTrangNguyenSubject, VietnameseQuestionFormatId, getVietnameseQuestionFormatMeta, Question, Assignment, QuizResult, PronunciationResult, UserProfile, QuizTemplate, PREDEFINED_TOPICS, DEFAULT_SCHOOL_YEAR, DEFAULT_USER_SCHOOL_YEAR, buildAvailableSchoolYears } from '../types';
 import { generateQuestions, generateQuestionsFromContent, analyzeStudentPerformance, generateQuestionsFromFiles } from '../services/gemini';
 import { LazyQuestionImage } from './LazyQuestionImage';
 import { QuestionEditorCard } from './QuestionEditorCard';
+import { VietnameseFormatSelector } from './VietnameseFormatSelector';
 import Markdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { formatMathSymbols } from '../services/mathUtils';
-import { getOrderedOptionEntries, normalizeOptionKey, normalizeQuestions } from '../utils/questionOptions';
+import { getOrderedOptionEntries, normalizeOptionKey, normalizeQuestions, getEffectiveQuestionType, formatQuestionCorrectSummary } from '../utils/questionOptions';
 import * as XLSX from 'xlsx';
 import { VocabularyIllustration } from './VocabularyIllustration';
 import { SpeakingPractice } from './SpeakingPractice';
@@ -157,6 +158,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
   const [customInstructions, setCustomInstructions] = useState('');
   const [preserveSourceQuestions, setPreserveSourceQuestions] = useState(false);
   const [useSourceQuestionCount, setUseSourceQuestionCount] = useState(false);
+  const [selectedQuestionFormats, setSelectedQuestionFormats] = useState<VietnameseQuestionFormatId[]>([]);
   const [creationMode, setCreationMode] = useState<'topic' | 'content' | 'file'>('file');
 
   useEffect(() => {
@@ -605,8 +607,20 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
     try {
       let questions: Question[];
       const effectiveEnglishPercent = isEnglishSubject ? 100 : isTrangNguyenSubject(effectiveSubject) ? 0 : englishPercent;
+      const activeQuestionFormats =
+        isVietnameseOrTrangNguyenSubject(effectiveSubject) && selectedQuestionFormats.length > 0
+          ? selectedQuestionFormats
+          : undefined;
       if (creationMode === 'topic') {
-        questions = await generateQuestions(effectiveSubject, effectiveTopic, questionCount, customInstructions, selectedDifficulty, effectiveEnglishPercent);
+        questions = await generateQuestions(
+          effectiveSubject,
+          effectiveTopic,
+          questionCount,
+          customInstructions,
+          selectedDifficulty,
+          effectiveEnglishPercent,
+          activeQuestionFormats
+        );
       } else if (creationMode === 'content') {
         questions = await generateQuestionsFromContent(
           effectiveSubject,
@@ -615,7 +629,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
           customInstructions,
           selectedDifficulty,
           effectiveEnglishPercent,
-          { preserveSourceQuestions, useSourceQuestionCount }
+          { preserveSourceQuestions, useSourceQuestionCount, questionFormats: activeQuestionFormats }
         );
       } else {
         questions = await generateQuestionsFromFiles(
@@ -628,6 +642,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
           {
             preserveSourceQuestions,
             useSourceQuestionCount,
+            questionFormats: activeQuestionFormats,
             onProgress: (statusText) => setGeneratingStage(statusText),
           }
         );
@@ -679,14 +694,15 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
     if (!assignmentTitle || generatedQuestions.length === 0 || !currentTeacherUid) return;
     
     try {
+      const sanitizedQuestions = normalizeQuestions(generatedQuestions).map((q) => cleanFirestoreData(q));
       await addDoc(collection(db, 'quiz_templates'), {
         teacherId: currentTeacherUid,
         title: assignmentTitle,
         subject: selectedSubject,
-        questions: generatedQuestions,
+        questions: sanitizedQuestions,
         createdAt: serverTimestamp()
       });
-      setToast({ message: 'Đã lưu đề thi vào thư viện thành công!', type: 'success' });
+      setToast({ message: 'Đã lưu đề thi (kèm hình ảnh minh họa) vào thư viện thành công!', type: 'success' });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'quiz_templates');
       setToast({ message: 'Lỗi khi lưu đề thi.', type: 'error' });
@@ -811,13 +827,14 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
     }
 
     const sanitizedQuestions = normalizeQuestions(viewingQuiz);
+    const firestoreQuestions = sanitizedQuestions.map((q) => cleanFirestoreData(q));
     const collectionName = viewingQuizType === 'assignment' ? 'assignments' : 'quiz_templates';
 
     setIsSavingViewingQuiz(true);
     try {
       await updateDoc(doc(db, collectionName, viewingQuizId), {
         title: trimmedTitle,
-        questions: sanitizedQuestions,
+        questions: firestoreQuestions,
       });
 
       if (viewingQuizType === 'template') {
@@ -919,6 +936,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
       const assignedClassNames: string[] = [];
       let firstAssignmentId = '';
 
+      const sanitizedTemplateQuestions = normalizeQuestions(template.questions).map((q) => cleanFirestoreData(q));
       targetClasses.forEach(classId => {
         const newAssignmentRef = doc(collection(db, 'assignments'));
         if (!firstAssignmentId) firstAssignmentId = newAssignmentRef.id;
@@ -929,7 +947,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
           schoolYear: classYearMap.get(classId) || activeSchoolYear,
           title: template.title,
           subject: template.subject,
-          questions: template.questions,
+          questions: sanitizedTemplateQuestions,
           createdAt: serverTimestamp()
         });
 
@@ -1048,6 +1066,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
       const matchedTemplate = quizTemplates.find(
         t => t.id && t.title === assignmentTitle && t.subject === selectedSubject
       );
+      const sanitizedQuestions = normalizeQuestions(generatedQuestions).map((q) => cleanFirestoreData(q));
       const docRef = await addDoc(collection(db, 'assignments'), {
         classId: selectedClass,
         teacherId: currentTeacherUid,
@@ -1055,7 +1074,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
         schoolYear: classYearMap.get(selectedClass) || activeSchoolYear,
         title: assignmentTitle,
         subject: selectedSubject,
-        questions: generatedQuestions,
+        questions: sanitizedQuestions,
         createdAt: serverTimestamp()
       });
 
@@ -1174,6 +1193,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
 
       const batch = writeBatch(db);
       const assignedClassNames: string[] = [];
+      const sanitizedReassignQuestions = normalizeQuestions(reassigningAssignment.questions).map((q) => cleanFirestoreData(q));
       reassignToClasses.forEach(classId => {
         const newAssignmentRef = doc(collection(db, 'assignments'));
         batch.set(newAssignmentRef, {
@@ -1183,7 +1203,7 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
           schoolYear: classYearMap.get(classId) || activeSchoolYear,
           title: reassigningAssignment.title,
           subject: reassigningAssignment.subject,
-          questions: reassigningAssignment.questions,
+          questions: sanitizedReassignQuestions,
           createdAt: serverTimestamp()
         });
         assignedClassNames.push(classes.find(c => c.id === classId)?.name || classId);
@@ -2170,6 +2190,20 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                 </div>
               </div>
 
+              {/* CHỌN DẠNG CÂU HỎI TIẾNG VIỆT & TRẠNG NGUYÊN TIẾNG VIỆT (20 DẠNG) */}
+              {isVietnameseOrTrangNguyenSubject(selectedSubject) && (
+                <VietnameseFormatSelector
+                  selectedFormats={selectedQuestionFormats}
+                  onChange={setSelectedQuestionFormats}
+                  accent={isTrangNguyenTab ? 'rose' : 'emerald'}
+                  title={
+                    isTrangNguyenTab
+                      ? 'DẠNG CÂU HỎI TRẠNG NGUYÊN TIẾNG VIỆT (20 DẠNG)'
+                      : 'DẠNG CÂU HỎI TIẾNG VIỆT (20 DẠNG)'
+                  }
+                />
+              )}
+
               {/* YÊU CẦU BỔ SUNG (TÙY CHỌN) */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2318,13 +2352,13 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                         </span>
                       </div>
                       <p className="text-xs opacity-85 leading-relaxed">
-                        Hệ thống đang biên soạn bộ câu hỏi cho <strong>{selectedSubject}</strong>
+                        Hệ thống đang biên soạn bộ câu hỏi và tạo sẵn hình ảnh minh họa cho <strong>{selectedSubject}</strong>
                         {creationMode === 'topic'
                           ? ` — chủ đề "${topic.trim() || 'Tổng hợp Trạng Nguyên Tiếng Việt'}"`
                           : creationMode === 'file'
                             ? ` từ ${uploadedFiles.length} tệp tài liệu đã tải lên`
                             : ' từ nội dung văn bản đã nhập'}
-                        . Đề thi sẽ tự động hiển thị ngay khi hoàn tất.
+                        . Đề thi kèm đầy đủ tranh vẽ sẽ tự động hiển thị ngay khi hoàn tất.
                       </p>
                     </div>
                   </div>
@@ -2497,81 +2531,147 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                             }
                           }}
                         />
-                      ) : (
-                        <div className="p-4 bg-white rounded-xl border border-stone-100 hover:border-stone-300 shadow-sm transition-colors">
-                          <div className="flex items-start justify-between gap-3 mb-2">
-                            <div className="font-bold text-stone-800 flex gap-2 flex-1 min-w-0">
-                              <span className={isTrangNguyenTab ? 'text-rose-600' : 'text-emerald-600'}>{i + 1}.</span>
-                              <div className="flex-1 space-y-3 whitespace-pre-line min-w-0">
-                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
-                                <LazyQuestionImage 
-                                  imagePrompt={q.imagePrompt} 
-                                  questionText={q.question} 
-                                  initialImage={q.image} 
-                                  onImageLoaded={(url) => handleImageLoaded(i, url)} 
-                                />
+                      ) : (() => {
+                        const qType = getEffectiveQuestionType(q);
+                        const formatMeta = getVietnameseQuestionFormatMeta(q.questionFormat);
+                        const multiCorrectSet = new Set(q.correctAnswers || []);
+                        return (
+                          <div className="p-4 bg-white rounded-xl border border-stone-100 hover:border-stone-300 shadow-sm transition-colors">
+                            <div className="flex items-start justify-between gap-3 mb-2">
+                              <div className="font-bold text-stone-800 flex gap-2 flex-1 min-w-0">
+                                <span className={isTrangNguyenTab ? 'text-rose-600 shrink-0' : 'text-emerald-600 shrink-0'}>{i + 1}.</span>
+                                <div className="flex-1 space-y-2.5 whitespace-pre-line min-w-0">
+                                  {formatMeta && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                        isTrangNguyenTab
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      }`}>
+                                        {formatMeta.shortLabel}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
+                                  <LazyQuestionImage 
+                                    imagePrompt={q.imagePrompt} 
+                                    questionText={q.question} 
+                                    initialImage={q.image} 
+                                    onImageLoaded={(url) => handleImageLoaded(i, url)} 
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingGeneratedIndex(i)}
+                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                    isTrangNguyenTab
+                                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                      : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                  }`}
+                                  title="Sửa câu hỏi, đáp án và đáp án đúng"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>Sửa</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteGeneratedQuestion(i)}
+                                  className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                  title="Xóa câu hỏi này"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
                             </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setEditingGeneratedIndex(i)}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer ${
-                                  isTrangNguyenTab
-                                    ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                                    : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
-                                }`}
-                                title="Sửa câu hỏi, đáp án và đáp án đúng"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                                <span>Sửa</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteGeneratedQuestion(i)}
-                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                                title="Xóa câu hỏi này"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-stone-600 mb-2 ml-6">
-                            {getOrderedOptionEntries(q.options).map(([key, value]) => {
-                              const isCorrect = key === correctKey;
-                              return (
-                                <div
-                                  key={key}
-                                  className={`flex gap-2 px-2.5 py-1.5 rounded-lg border ${
-                                    isCorrect
-                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-bold'
-                                      : 'bg-stone-50/70 border-stone-100 text-stone-600'
-                                  }`}
-                                >
-                                  <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} font-bold shrink-0`} />
-                                  <span className="flex-1 min-w-0">
-                                    <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+
+                            {(qType === 'single_choice' || qType === 'multiple_choice') && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-stone-600 mb-2 ml-6">
+                                {getOrderedOptionEntries(q.options).map(([key, value]) => {
+                                  const isCorrect = qType === 'multiple_choice' ? multiCorrectSet.has(key) : key === correctKey;
+                                  return (
+                                    <div
+                                      key={key}
+                                      className={`flex gap-2 px-2.5 py-1.5 rounded-lg border ${
+                                        isCorrect
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-bold'
+                                          : 'bg-stone-50/70 border-stone-100 text-stone-600'
+                                      }`}
+                                    >
+                                      <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} font-bold shrink-0`} />
+                                      <span className="flex-1 min-w-0">
+                                        <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {qType === 'matching' && q.matchingPairs && q.matchingPairs.length > 0 && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs mb-2 ml-6">
+                                {q.matchingPairs.map((pair, pIdx) => (
+                                  <div key={pIdx} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50/60 border border-emerald-200/70 text-stone-700">
+                                    <span className="font-bold text-stone-800">{pair.left}</span>
+                                    <span className="text-emerald-600 font-extrabold">→</span>
+                                    <span className="font-semibold text-emerald-800">{pair.right}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {qType === 'categorize' && q.categories && q.categories.length > 0 && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs mb-2 ml-6">
+                                {q.categories.map((cat, cIdx) => (
+                                  <div key={cIdx} className="p-2.5 rounded-lg bg-stone-50 border border-stone-200 space-y-1">
+                                    <p className="font-extrabold text-stone-800">{cat.name}</p>
+                                    <div className="flex flex-wrap gap-1">
+                                      {cat.items.map((item, itIdx) => (
+                                        <span key={itIdx} className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                                          {item}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {qType === 'ordering' && q.orderedItems && q.orderedItems.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs mb-2 ml-6">
+                                {q.orderedItems.map((item, oIdx) => (
+                                  <span key={oIdx} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
+                                    <span className="text-[10px] font-extrabold text-emerald-600">{oIdx + 1}.</span>
+                                    <span>{item}</span>
                                   </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="ml-6 flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-emerald-600 text-xs font-bold flex items-center gap-1">
-                              <span>Đáp án đúng:</span>
-                              <span translate="no" aria-label={correctKey} className={`notranslate option-letter-${correctKey}`} />
-                            </p>
-                          </div>
-                          {q.explanation && q.explanation.trim() && (
-                            <div className="mt-2 ml-6 px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-100 text-[11px] text-indigo-800">
-                              <span className="font-bold">Giải thích: </span>
-                              <span className="inline">
-                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
-                              </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="ml-6 flex flex-wrap items-center justify-between gap-2">
+                              {qType === 'single_choice' ? (
+                                <p className="text-emerald-600 text-xs font-bold flex items-center gap-1">
+                                  <span>Đáp án đúng:</span>
+                                  <span translate="no" aria-label={correctKey} className={`notranslate option-letter-${correctKey}`} />
+                                </p>
+                              ) : (
+                                <p className="text-emerald-700 text-xs font-bold">
+                                  Đáp án đúng: <span className="font-extrabold">{formatQuestionCorrectSummary(q)}</span>
+                                </p>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      )}
+                            {q.explanation && q.explanation.trim() && (
+                              <div className="mt-2 ml-6 px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-100 text-[11px] text-indigo-800">
+                                <span className="font-bold">Giải thích: </span>
+                                <span className="inline">
+                                  <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </React.Fragment>
                   );
                 })}
@@ -3546,65 +3646,141 @@ export default function TeacherDashboard({ userProfile, selectedSchoolYear: sele
                               }
                             }}
                           />
-                        ) : (
-                          <div className="p-5 sm:p-6 bg-white rounded-2xl border border-stone-200 hover:border-stone-300 shadow-sm transition-colors">
-                            <div className="flex items-start justify-between gap-3 mb-4">
-                              <div className="font-bold text-stone-900 flex gap-3 flex-1 min-w-0">
-                                <span className={isTrangNguyenSubject(viewingQuizSubject) ? 'text-rose-600 shrink-0' : 'text-emerald-600 shrink-0'}>Câu {i + 1}.</span>
-                                <div className="flex-1 space-y-3 whitespace-pre-line min-w-0">
-                                  <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
-                                  <LazyQuestionImage 
-                                    imagePrompt={q.imagePrompt} 
-                                    questionText={q.question} 
-                                    initialImage={q.image} 
-                                  />
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingViewingIndex(i)}
-                                  className="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                                  title="Sửa nội dung câu hỏi, đáp án và đáp án đúng"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>Sửa</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteViewingQuestion(i)}
-                                  className="p-1.5 rounded-xl text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                                  title="Xóa câu hỏi này"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 ml-0 sm:ml-10">
-                              {getOrderedOptionEntries(q.options).map(([key, value]) => (
-                                <div key={key} className={`p-3 rounded-xl border text-sm flex gap-3 ${key === correctKey ? 'bg-emerald-50 border-emerald-200 text-emerald-700 font-bold' : 'bg-stone-50 border-stone-100 text-stone-600'}`}>
-                                  <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} opacity-60 shrink-0`} />
-                                  <div className="flex-1 min-w-0">
-                                    <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                        ) : (() => {
+                          const qType = getEffectiveQuestionType(q);
+                          const formatMeta = getVietnameseQuestionFormatMeta(q.questionFormat);
+                          const multiCorrectSet = new Set(q.correctAnswers || []);
+                          return (
+                            <div className="p-5 sm:p-6 bg-white rounded-2xl border border-stone-200 hover:border-stone-300 shadow-sm transition-colors">
+                              <div className="flex items-start justify-between gap-3 mb-4">
+                                <div className="font-bold text-stone-900 flex gap-3 flex-1 min-w-0">
+                                  <span className={isTrangNguyenSubject(viewingQuizSubject) ? 'text-rose-600 shrink-0' : 'text-emerald-600 shrink-0'}>Câu {i + 1}.</span>
+                                  <div className="flex-1 space-y-2.5 whitespace-pre-line min-w-0">
+                                    {formatMeta && (
+                                      <div>
+                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-extrabold border ${
+                                          isTrangNguyenSubject(viewingQuizSubject)
+                                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        }`}>
+                                          {formatMeta.shortLabel}
+                                        </span>
+                                      </div>
+                                    )}
+                                    <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.question)}</Markdown>
+                                    <LazyQuestionImage 
+                                      imagePrompt={q.imagePrompt} 
+                                      questionText={q.question} 
+                                      initialImage={q.image} 
+                                      onImageLoaded={(url) => {
+                                        setViewingQuiz((prev) =>
+                                          prev ? prev.map((item, idx) => (idx === i ? { ...item, image: url } : item)) : prev
+                                        );
+                                        setViewingQuizDirty(true);
+                                      }}
+                                    />
                                   </div>
                                 </div>
-                              ))}
-                            </div>
-                            <p className="mt-3 ml-0 sm:ml-10 text-xs font-bold text-emerald-700 flex items-center gap-1.5">
-                              <span>Đáp án đúng:</span>
-                              <span translate="no" aria-label={correctKey} className={`notranslate option-letter-${correctKey}`} />
-                            </p>
-                            {q.explanation && q.explanation.trim() && (
-                              <div className="mt-3 ml-0 sm:ml-10 p-4 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-700 leading-relaxed">
-                                <p className="font-bold mb-1 flex items-center gap-2">
-                                  <HelpCircle className="w-3 h-3" />
-                                  Giải thích:
-                                </p>
-                                <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingViewingIndex(i)}
+                                    className="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                                    title="Sửa nội dung câu hỏi, đáp án và đáp án đúng"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Sửa</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteViewingQuestion(i)}
+                                    className="p-1.5 rounded-xl text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                    title="Xóa câu hỏi này"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        )}
+
+                              {(qType === 'single_choice' || qType === 'multiple_choice') && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 ml-0 sm:ml-10">
+                                  {getOrderedOptionEntries(q.options).map(([key, value]) => {
+                                    const isCorrect = qType === 'multiple_choice' ? multiCorrectSet.has(key) : key === correctKey;
+                                    return (
+                                      <div key={key} className={`p-3 rounded-xl border text-sm flex gap-3 ${isCorrect ? 'bg-emerald-50 border-emerald-200 text-emerald-700 font-bold' : 'bg-stone-50 border-stone-100 text-stone-600'}`}>
+                                        <span translate="no" aria-label={`Đáp án ${key}`} className={`notranslate option-letter-dot-${key} opacity-60 shrink-0`} />
+                                        <div className="flex-1 min-w-0">
+                                          <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(value)}</Markdown>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {qType === 'matching' && q.matchingPairs && q.matchingPairs.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 ml-0 sm:ml-10 text-xs">
+                                  {q.matchingPairs.map((pair, pIdx) => (
+                                    <div key={pIdx} className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-stone-700">
+                                      <span className="font-bold text-stone-800">{pair.left}</span>
+                                      <span className="text-emerald-600 font-extrabold">→</span>
+                                      <span className="font-bold text-emerald-800">{pair.right}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {qType === 'categorize' && q.categories && q.categories.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 ml-0 sm:ml-10 text-xs">
+                                  {q.categories.map((cat, cIdx) => (
+                                    <div key={cIdx} className="p-3 rounded-xl bg-stone-50 border border-stone-200 space-y-1.5">
+                                      <p className="font-extrabold text-stone-800">{cat.name}</p>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {cat.items.map((item, itIdx) => (
+                                          <span key={itIdx} className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                                            {item}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {qType === 'ordering' && q.orderedItems && q.orderedItems.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-2 ml-0 sm:ml-10 text-xs">
+                                  {q.orderedItems.map((item, oIdx) => (
+                                    <span key={oIdx} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
+                                      <span className="text-[10px] font-extrabold text-emerald-600">{oIdx + 1}.</span>
+                                      <span>{item}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              {qType === 'single_choice' ? (
+                                <p className="mt-3 ml-0 sm:ml-10 text-xs font-bold text-emerald-700 flex items-center gap-1.5">
+                                  <span>Đáp án đúng:</span>
+                                  <span translate="no" aria-label={correctKey} className={`notranslate option-letter-${correctKey}`} />
+                                </p>
+                              ) : (
+                                <p className="mt-3 ml-0 sm:ml-10 text-xs font-bold text-emerald-700">
+                                  Đáp án đúng: <span className="font-extrabold">{formatQuestionCorrectSummary(q)}</span>
+                                </p>
+                              )}
+
+                              {q.explanation && q.explanation.trim() && (
+                                <div className="mt-3 ml-0 sm:ml-10 p-4 bg-indigo-50 rounded-xl border border-indigo-100 text-xs text-indigo-700 leading-relaxed">
+                                  <p className="font-bold mb-1 flex items-center gap-2">
+                                    <HelpCircle className="w-3 h-3" />
+                                    Giải thích:
+                                  </p>
+                                  <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{formatMathSymbols(q.explanation)}</Markdown>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </React.Fragment>
                     );
                   })}
